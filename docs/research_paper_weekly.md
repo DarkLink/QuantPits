@@ -143,3 +143,25 @@ open 触及任一涨跌停价时，买卖都跳过，这是本 paper 的保守�
 新计划使用当前生产订单规则。历史计划按保存的候选顺序、建议及来源读取和消费；reader 检查身份、日期、池内归属、数量/金额结构、冻结价格及账户约束，建议金额作为当时的预算参考保留。生产建议算法修订后，旧计划仍可结算/估值；读取与同周期计划复用保持既有计划及账本 digest 原样。实际现金、费用、成本与前序链仍由账务复算校验。
 
 写入一次原子替换并从规范路径重读核实；reader 校验来源价格、账户、前序链、计划、逐笔费用及 after-state。中断前未提交则按同周期重试；已提交则返回原结果，不能重复交易/扣费。不要通过删账本、清锁、覆盖现金或重做 bootstrap 来恢复。新账户使用新的 workspace，不复制旧账户待结计划和锁。CLI 的成功退出码为 0，待数据为 2，合同/输入错误为 1。
+
+## Python 历史回放
+
+研究可以用 `replay_paper` 连续回放固定的信号截面。起始状态采用计划中 `prior` 的格式，空仓时传空的 `positions`。信号分数、带日期的市场规则、策略配置和执行费率由调用方显式提供，行情从指定 provider 只读观察。返回结果在内存中，现金、持仓、成本、费用和历史收盘缓存逐期接续。
+
+```python
+from quantpits.research.paper_replay import PaperReplayCycle, replay_paper
+
+cycles = [
+    PaperReplayCycle("week-1", anchor_1, execution_1, "saved-signal-1", scores_1, rules_1),
+    PaperReplayCycle("week-2", anchor_2, execution_2, "saved-signal-2", scores_2, rules_2),
+]
+trace = replay_paper(
+    initial_state, cycles, provider_root=provider, market=market_name,
+    strategy=strategy_config, execution=fee_config, through=last_close,
+    generated_at="2026-11-27T00:00:00Z",
+)
+```
+
+每期执行日为锚点后的下一实际交易日，`through` 是估值截止日。输出保留初始估值和之后的每个实际交易日。可传入同格式的 `events`，事件须属于回放区间，并按 booking date 和 ID 一次性入账。模拟负开账现金需要显式设置 `allow_initial_negative_cash=True`，仍使用 paper 的债务约束。
+
+`cycles` 按请求顺序保留周期、信号摘要和结算结果。实际日历未覆盖或整个执行面无开盘价且未明确全部停牌时，回放返回 `WAITING_FOR_DATA`。运行中的行情观察或记账失败返回 `FAILED`。`stop` 给出阶段、日期和原因，已有轨迹仍可查看，受前序影响的未运行周期标记 `BLOCKED_PREDECESSOR`。逐日 `STALE`、`PARTIAL` 和未知 NAV 保留在 `valuations`。回放计划的 `REPLAY_SCORES` 来源只供研究使用，正式账本继续接收 `FILE` 和 `MLFLOW` 来源。

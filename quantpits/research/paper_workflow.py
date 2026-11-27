@@ -6,10 +6,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from quantpits.research.paper_accounting import (
-    PaperError, ZERO, amount, apply_events, date, decimal, execution_config,
+    PaperError, ZERO, amount, apply_events, date, decimal, opening_valuation,
     settle_plan, state, token, validate_event, validate_rules, valuation, cash_context,
 )
-from quantpits.research.paper_market import PaperMarket, load_signal, strict_json
+from quantpits.research.paper_market import PaperMarket, load_signal, observe_execution, strict_json
 from quantpits.research.paper_planning import make_plan, strategy_config
 from quantpits.research.paper_store import (
     PaperStore, allows_imported_debit, buy_locks, cashflow, has_external_funding, imported_state, latest_state, price_cache, used_events,
@@ -86,18 +86,10 @@ class PaperWorkflow:
             if market.check_date(selected, actual=True) != "VERIFIED":
                 return {"status": "WAITING_FOR_DATA", "date": selected}
             closes = market.closes(selected, [p["instrument"] for p in initial["positions"]])
-            if any(closes.get(p["instrument"]) is None for p in initial["positions"]):
-                raise PaperError("bootstrap requires reliable closes for every initial holding")
-            nav = decimal(initial["cash"]) + sum((
-                p["quantity"] * decimal(closes[p["instrument"]]) for p in initial["positions"]
-            ), ZERO)
-            if nav <= ZERO:
-                raise PaperError("initial NAV must be positive")
-            baseline = valuation(initial, selected, closes, {}, amount(nav), "0.00",
-                                 allow_negative_cash=allow_negative_cash)
+            baseline = opening_valuation(initial, selected, closes, allow_negative_cash=allow_negative_cash)
             bootstrap = {"date": selected, "copied_at": now(), "source_path": str(source_path),
                          "source_sha256": source_sha, "source_snapshot": snapshot, "source_json": raw.decode("utf-8"),
-                         "state": initial, "closes": closes, "initial_nav": amount(nav),
+                         "state": initial, "closes": closes, "initial_nav": baseline["nav"],
                          "valuation": baseline, "price_receipts": list(market.receipts)}
             if decimal(initial["cash"]) < ZERO:
                 bootstrap["opening_cash_debit"] = amount(-decimal(initial["cash"]))
@@ -195,26 +187,11 @@ class PaperWorkflow:
             if prior != plan["prior"] or len(journal["records"]) != plan["predecessor_record_count"]:
                 raise PaperError("plan predecessor differs from current account")
             market = self._market()
-            if market.check_date(plan["trade_date"], actual=True) != "VERIFIED":
-                return {"status": "WAITING_FOR_DATA", "cycle_id": cycle_id, "date": plan["trade_date"]}
-            requested = sorted({p["instrument"] for p in prior["positions"]} |
-                               {p["instrument"] for p in plan["buys"]})
-            quotes = market.execution_quotes(plan["trade_date"], requested)
-            selected_rules = rules if rules is not None else plan["market_rules"]
-            validate_rules(selected_rules, plan["trade_date"])
-            if requested and all(q["open"] is None for q in quotes.values()):
-                # No quote for the whole requested execution surface is not proof
-                # that every order failed. Keep the cycle open for provider repair.
-                from quantpits.research.paper_accounting import board
-                def suspended(instrument):
-                    rule = dict(selected_rules["boards"].get(board(instrument), {}))
-                    rule.update(selected_rules["instruments"].get(instrument, {}))
-                    return rule.get("suspended") is True
-                if not all(suspended(i) for i in requested):
-                    return {"status": "WAITING_FOR_DATA", "reason": "EXECUTION_OPEN_SURFACE_MISSING",
-                            "cycle_id": cycle_id, "date": plan["trade_date"]}
+            observed = observe_execution(market, plan, rules=rules)
+            if observed["status"] == "WAITING_FOR_DATA":
+                return observed
             events = self._events(journal, plan["trade_date"])
-            result = settle_plan(plan, prior, quotes, selected_rules,
+            result = settle_plan(plan, prior, observed["quotes"], observed["rules"],
                                  events, buy_locks(journal), allow_negative_cash=allows_imported_debit(journal))
             journal["records"].append({"kind": "SETTLEMENT", "result": result, "recorded_at": now(),
                                        "calendar": list(market.calendar)})

@@ -606,6 +606,7 @@ python -m quantpits.scripts.static_train --all-enabled
 | `rolling/` | Rolling canonical target/fold/window/run identity、version-aware 单次快照只读 state classifier、Prepared/Resolved plan 与 legacy adapter boundary | Rolling plan、诊断与 legacy execution gate |
 | `order/` | Order command、prepared source、执行 service、纯 opinions 计算、原子 persistence 与 actual artifact ledger | 订单生成 |
 | `portfolio/` | 共享持仓状态、预测与股票池解析、只读现金价观察 | Paper、账户比较、保存信号评估、项目周期 |
+| `research/paper_replay.py` | 固定信号的连续 paper 回放，接续现金、持仓和每日估值 | 历史研究 |
 | `ensemble/` | Ensemble fusion 的 service、I/O 与报告层：显式配置加载、workspace-bound 执行路径、plan/render、manifest、OperatorLog linkage、预测持久化、fusion ledger、correlation/LOO analytics、risk/leaderboard/chart report 与执行生命周期 | 融合 |
 | `strategy.py` | 策略配置/回测策略构建 | 穷举、融合、分析 |
 | `backtest_utils.py` | Qlib 回测执行与评估 | 穷举、融合、分析 |

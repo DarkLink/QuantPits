@@ -145,3 +145,25 @@ The authoritative balance is derived from bootstrap and ordered records in `<wor
 New plans use current production order rules. Historical plans retain their saved candidate order, suggestions and sources. Readers check identity, dates, universe membership, quantity/amount structure, frozen prices and account constraints. Suggested amounts remain historical budget references, so production suggestion changes leave old plans available for settlement/valuation. Reading or reusing a saved plan preserves its contents and journal digest. Actual cash, fees, costs and predecessor chains remain checked by accounting replay.
 
 Writes atomically replace the journal and reread its canonical path. Readers check source price evidence, account/predecessor/plan identity, order fees and after-state. Retry the same cycle after interruption: an uncommitted transition runs again, while a committed result is returned unchanged without another trade/fee. Do not recover by deleting the journal, clearing locks, replacing cash or bootstrapping again. A new account uses a new workspace without copying another account's pending plans/locks. Exit codes: success 0, waiting for data 2, input/contract error 1.
+
+## Historical replay in Python
+
+Use `replay_paper` to replay fixed signal cross-sections over one continuous account trajectory. The opening state uses the plan's `prior` format, with an empty `positions` list for an all-cash start. Supply scores, dated market rules, strategy and fees explicitly. The function reads the selected provider and returns results in memory, carrying cash, positions, cost, fees and observed closes across periods.
+
+```python
+from quantpits.research.paper_replay import PaperReplayCycle, replay_paper
+
+cycles = [
+    PaperReplayCycle("week-1", anchor_1, execution_1, "saved-signal-1", scores_1, rules_1),
+    PaperReplayCycle("week-2", anchor_2, execution_2, "saved-signal-2", scores_2, rules_2),
+]
+trace = replay_paper(
+    initial_state, cycles, provider_root=provider, market=market_name,
+    strategy=strategy_config, execution=fee_config, through=last_close,
+    generated_at="2026-11-27T00:00:00Z",
+)
+```
+
+Each execution date is the next actual session after its anchor. `through` is the last requested valuation date. The output includes the opening valuation and each subsequent actual session. Optional `events` use the same paper event format, fall within the replay period, and are booked once in booking-date and ID order. Use `allow_initial_negative_cash=True` for a simulated opening debit under the existing paper cash constraints.
+
+`cycles` retains request order, signal digests and settlements. An unavailable actual session or an entirely missing execution open surface without explicit suspensions returns `WAITING_FOR_DATA`. Observation or accounting errors during the replay return `FAILED`. `stop` gives the stage, date and reason. Completed results remain available, and dependent cycles are marked `BLOCKED_PREDECESSOR`. Daily `STALE`, `PARTIAL` and unknown NAV remain in `valuations`. Replay plans use `REPLAY_SCORES` for research. The paper journal continues to accept `FILE` and `MLFLOW` sources.

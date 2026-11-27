@@ -12,7 +12,7 @@ from urllib.parse import unquote, urlparse
 
 from quantpits.portfolio.market import QlibCashPriceObserver, digest_payload, stable_read
 from quantpits.portfolio.signals import prediction_frame, universe_at, universe_intervals
-from quantpits.research.paper_accounting import PaperError, amount, date, token
+from quantpits.research.paper_accounting import PaperError, amount, board, date, token, validate_rules
 from quantpits.training.persistence import sha256_bytes
 from quantpits.runtime.mlflow_integrity import inspect_tracking_backend_presence, resolve_mlflow_resource_uri
 from quantpits.evidence.contracts import finite_number
@@ -87,6 +87,28 @@ def verify_closes(receipts, selected, expected):
         raise PaperError("observed closes differ from price evidence")
 
 
+def verify_execution_quotes(quotes, requested, selected, calendar):
+    """Verify exact execution coverage and the current O / previous C evidence."""
+    if set(quotes) != set(requested):
+        raise PaperError("settlement quotes do not cover the exact request")
+    index = calendar.index(selected)
+    previous_date = calendar[index - 1] if index else None
+    for instrument, quote in quotes.items():
+        if quote["previous_date"] != previous_date:
+            raise PaperError("settlement used a different previous trading session")
+        if quote["open_evidence"]["calendar_position"] != index:
+            raise PaperError("execution word uses a different calendar position")
+        opening, factor = verify_price_row(quote["open_evidence"], instrument, selected, "NEXT_OPEN")
+        if (opening, factor) != (quote["open"], quote["factor"]):
+            raise PaperError("settlement open differs from observed cash price")
+        if previous_date is not None:
+            if quote["previous_close_evidence"]["calendar_position"] != index - 1:
+                raise PaperError("previous close uses a different calendar position")
+            closing, factor = verify_price_row(quote["previous_close_evidence"], instrument, previous_date, "CASH_CLOSE")
+            if (closing, factor) != (quote["previous_close"], quote["previous_factor"]):
+                raise PaperError("settlement previous close/factor differs from observation")
+
+
 class PaperMarket:
     """Read paper market inputs through the shared cash-price observer."""
     def __init__(self, provider_root):
@@ -157,6 +179,31 @@ class PaperMarket:
                     "open_evidence": self.evidence.get((selected, "open"), {}).get(i),
                     "previous_close_evidence": self.evidence.get((previous_date, "close"), {}).get(i)}
                 for i in sorted(set(instruments))}
+
+
+def observe_execution(market, plan, *, rules=None):
+    """Observe a frozen paper plan's execution session before applying any cash or fills."""
+    selected = plan["trade_date"]
+    waiting = {"status": "WAITING_FOR_DATA", "cycle_id": plan["cycle_id"], "date": selected}
+    if market.check_date(selected, actual=True) != "VERIFIED":
+        return waiting
+    requested = sorted({p["instrument"] for p in plan["prior"]["positions"]} |
+                       {p["instrument"] for p in plan["buys"]})
+    quotes = market.execution_quotes(selected, requested)
+    selected_rules = rules if rules is not None else plan["market_rules"]
+    validate_rules(selected_rules, selected)
+    if requested and set(quotes) == set(requested) and all(q["open"] is None for q in quotes.values()):
+        # Missing market data leaves the plan open unless every requested name
+        # has an explicit, dated suspension. Per-instrument rules override boards.
+        def suspended(instrument):
+            rule = dict(selected_rules["boards"].get(board(instrument), {}))
+            rule.update(selected_rules["instruments"].get(instrument, {}))
+            return rule.get("suspended") is True
+
+        if not all(suspended(instrument) for instrument in requested):
+            return dict(waiting, reason="EXECUTION_OPEN_SURFACE_MISSING")
+    verify_execution_quotes(quotes, requested, selected, market.calendar)
+    return {"status": "READY", "quotes": quotes, "rules": selected_rules}
 
 
 def _read_run(ctx, source):

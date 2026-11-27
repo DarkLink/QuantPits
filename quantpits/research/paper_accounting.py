@@ -399,6 +399,13 @@ def settle_plan(plan, prior, quotes, rules, events=(), buy_locks=None, *, allow_
             "execution_assumption": "CASH_OPEN_SELL_THEN_BUY_NO_VOLUME_MODEL"}
 
 
+def remember_buy_locks(locks, settlement):
+    """Carry the last filled buy date and quantity forward for each instrument."""
+    for row in settlement["decisions"]:
+        if row["status"] == "FILLED" and row["side"] == "BUY":
+            locks[row["instrument"]] = {"date": settlement["after"]["as_of_date"], "quantity": row["quantity"]}
+
+
 @cash_context
 def valuation(prior, valuation_date, closes, cached, baseline_nav, external, has_external=False, *, allow_negative_cash=False):
     current = state(prior, allow_negative_cash=allow_negative_cash)
@@ -438,3 +445,22 @@ def valuation(prior, valuation_date, closes, cached, baseline_nav, external, has
             "external_funding_observed": has_external,
             "unit_nav": str(nav / decimal(baseline_nav)) if nav is not None and decimal(external) == ZERO and not has_external else None,
             "return_method": "PNL_EXCLUDING_NET_EXTERNAL_OVER_INITIAL_NAV"}
+
+
+@cash_context
+def opening_valuation(prior, selected, closes, *, allow_negative_cash=False):
+    """Value the explicit starting account using only its observed closes."""
+    current = state(prior, allow_negative_cash=allow_negative_cash)
+    if any(closes.get(p.instrument) is None for p in current.positions):
+        raise PaperError("bootstrap requires reliable closes for every initial holding")
+    nav = current.cash + sum((p.quantity * decimal(closes[p.instrument]) for p in current.positions), ZERO)
+    if nav <= ZERO:
+        raise PaperError("initial NAV must be positive")
+    return valuation(prior, selected, closes, {}, amount(nav), "0.00", allow_negative_cash=allow_negative_cash)
+
+
+def remember_closes(cache, valued):
+    """Cache only observed closes, preserving the date of each observation."""
+    for row in valued["positions"]:
+        if row["price"] is not None and not row["stale"]:
+            cache[row["instrument"]] = {"price": row["price"], "price_date": row["price_date"]}

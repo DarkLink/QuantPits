@@ -6,10 +6,10 @@ from contextlib import contextmanager
 
 from quantpits.post_trade.state import account_state_from_config
 from quantpits.research.paper_accounting import (
-    PaperError, ZERO, amount, apply_events, date, decimal, settle_plan, state,
+    PaperError, ZERO, amount, apply_events, date, decimal, remember_buy_locks, remember_closes, settle_plan, state,
     token, validate_event, valuation, cash_context,
 )
-from quantpits.research.paper_market import strict_json, verify_closes, verify_price_row
+from quantpits.research.paper_market import strict_json, verify_closes, verify_execution_quotes
 from quantpits.research.paper_planning import validate_plan
 from quantpits.training.lease import TrainingExecutionLease
 from quantpits.training.persistence import atomic_write_json_bytes, sha256_bytes
@@ -64,9 +64,7 @@ def price_cache(journal, before=None):
         item = item.get("result", item)
         if before is not None and item["date"] > before:
             continue
-        for row in item["positions"]:
-            if row["price"] is not None and not row["stale"]:
-                cache[row["instrument"]] = {"price": row["price"], "price_date": row["price_date"]}
+        remember_closes(cache, item)
     return cache
 
 
@@ -75,10 +73,7 @@ def buy_locks(journal):
     for record in journal["records"]:
         if record["kind"] != "SETTLEMENT":
             continue
-        result = record["result"]
-        for row in result["decisions"]:
-            if row["status"] == "FILLED" and row["side"] == "BUY":
-                locks[row["instrument"]] = {"date": result["after"]["as_of_date"], "quantity": row["quantity"]}
+        remember_buy_locks(locks, record["result"])
     return locks
 
 
@@ -146,25 +141,8 @@ def validate_journal(journal, account_id):
             calendar = [date(d) for d in record["calendar"]]
             if calendar != sorted(set(calendar)) or plan["trade_date"] not in calendar:
                 raise PaperError("settlement calendar does not cover selected date")
-            index = calendar.index(plan["trade_date"])
-            previous_date = calendar[index - 1] if index else None
             requested = {p["instrument"] for p in current["positions"]} | {p["instrument"] for p in plan["buys"]}
-            if set(result["quotes"]) != requested:
-                raise PaperError("settlement quotes do not cover the exact request")
-            for instrument, quote in result["quotes"].items():
-                if quote["previous_date"] != previous_date:
-                    raise PaperError("settlement used a different previous trading session")
-                if quote["open_evidence"]["calendar_position"] != index:
-                    raise PaperError("execution word uses a different calendar position")
-                opening, factor = verify_price_row(quote["open_evidence"], instrument, plan["trade_date"], "NEXT_OPEN")
-                if (opening, factor) != (quote["open"], quote["factor"]):
-                    raise PaperError("settlement open differs from observed cash price")
-                if previous_date is not None:
-                    if quote["previous_close_evidence"]["calendar_position"] != index - 1:
-                        raise PaperError("previous close uses a different calendar position")
-                    closing, factor = verify_price_row(quote["previous_close_evidence"], instrument, previous_date, "CASH_CLOSE")
-                    if (closing, factor) != (quote["previous_close"], quote["previous_factor"]):
-                        raise PaperError("settlement previous close/factor differs from observation")
+            verify_execution_quotes(result["quotes"], requested, plan["trade_date"], calendar)
             expected = settle_plan(plan, current, result["quotes"], result["rules"], events, buy_locks(replay),
                                    allow_negative_cash=allow_negative_cash)
             settled.add(cycle)
@@ -188,8 +166,8 @@ def validate_journal(journal, account_id):
         predecessor = states.get(plan["predecessor_record_count"])
         if predecessor is None or predecessor[0] != plan["prior"]:
             raise PaperError("plan predecessor is not in this account")
-    cache = {r["instrument"]: {"price": r["price"], "price_date": r["price_date"]}
-             for r in initial["positions"]}
+    cache = {}
+    remember_closes(cache, initial)
     last_date = selected
     for item in journal["valuations"]:
         result = item["result"] if "result" in item else item
@@ -207,9 +185,7 @@ def validate_journal(journal, account_id):
                              allow_negative_cash=allow_negative_cash)
         if result != expected:
             raise PaperError("valuation is inconsistent")
-        for row in result["positions"]:
-            if row["price"] is not None and not row["stale"]:
-                cache[row["instrument"]] = {"price": row["price"], "price_date": row["price_date"]}
+        remember_closes(cache, result)
         last_date = result["date"]
 
 

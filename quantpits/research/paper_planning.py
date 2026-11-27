@@ -12,8 +12,9 @@ from quantpits.order.execution import UniverseSnapshot
 from quantpits.research.paper_accounting import (
     PaperError, amount, date, decimal, execution_config, integer, money, state, token, validate_rules,
 )
-from quantpits.utils.strategy import TopkDropoutOrderGenerator
 from quantpits.research.paper_market import verify_closes
+from quantpits.utils.strategy import TopkDropoutOrderGenerator
+from quantpits.utils.workspace import fingerprint_value
 
 
 def strategy_config(raw):
@@ -114,49 +115,7 @@ def _suggested_money(value):
         raise PaperError("suggested amounts must be nonnegative cent amounts")
 
 
-def validate_plan(plan, *, allow_negative_cash=False):
-    """Validate a frozen decision, independently of today's production planner.
-
-    Suggestions are historical budget references. Their numerical relationship
-    to quantity or anchor close is not a condition for reading/executing them.
-    Actual cash/fees/positions are still checked by the journal's accounting replay.
-    """
-    fields = {
-        "schema_version", "account_id", "cycle_id", "anchor", "trade_date", "generated_at",
-        "prior", "market", "predecessor_record_count", "universe", "scores", "anchor_closes",
-        "strategy", "execution", "source", "market_rules", "calendar_status", "ranking",
-        "sells", "buys", "target_buys", "pending_forced_exits", "eligible_unscored_holdings",
-        "ignored_signal_instruments", "estimated_sell_proceeds",
-    }
-    if not isinstance(plan, dict) or set(plan) != fields or type(plan["schema_version"]) is not int or plan["schema_version"] != 1:
-        raise PaperError("persisted plan schema mismatch")
-    token(plan["account_id"])
-    token(plan["cycle_id"])
-    token(plan["market"])
-    integer(plan["predecessor_record_count"], "predecessor_record_count")
-    current = state(plan["prior"], allow_negative_cash=allow_negative_cash)
-    if current.portfolio_id != plan["account_id"] or not current.as_of_date <= date(plan["anchor"]) < date(plan["trade_date"]):
-        raise PaperError("plan account/date/predecessor mismatch")
-    if not isinstance(plan["generated_at"], str):
-        raise PaperError("invalid plan generation time")
-    created = datetime.fromisoformat(plan["generated_at"].replace("Z", "+00:00"))
-    if created.tzinfo is None:
-        raise PaperError("plan generation time requires a timezone")
-    if plan["calendar_status"] not in ("VERIFIED", "PENDING_CALENDAR"):
-        raise PaperError("invalid plan calendar status")
-    strategy = strategy_config({"name": plan["strategy"]["name"], "params": plan["strategy"]})
-    if strategy != plan["strategy"]:
-        raise PaperError("persisted strategy configuration mismatch")
-    execution = execution_config(plan["execution"])
-    if execution != plan["execution"]:
-        raise PaperError("persisted execution configuration mismatch")
-    validate_rules(plan["market_rules"], plan["trade_date"])
-    eligible = _instruments(plan["universe"], "universe")
-    if not eligible or plan["universe"] != sorted(eligible):
-        raise PaperError("plan universe must be nonempty and sorted")
-    held = {p.instrument: p.quantity for p in current.positions}
-    if not isinstance(plan["anchor_closes"], dict) or set(plan["anchor_closes"]) != eligible | set(held):
-        raise PaperError("anchor price scope must equal universe and holdings")
+def _validate_saved_source(plan):
     source = plan["source"]
     if not isinstance(source, dict) or source["kind"] not in ("FILE", "MLFLOW") or source["anchor"] != plan["anchor"]:
         raise PaperError("frozen signal source identity mismatch")
@@ -180,7 +139,83 @@ def validate_plan(plan, *, allow_negative_cash=False):
             raise PaperError("frozen signal recorder metadata mismatch")
     elif not isinstance(source["requested_source"].get("prediction"), str) or not source["requested_source"]["prediction"]:
         raise PaperError("invalid frozen prediction file request")
-    verify_closes(source["price_receipts"], plan["anchor"], plan["anchor_closes"])
+
+
+def _validate_replay_source(plan):
+    source = plan["source"]
+    if not isinstance(source, dict) or set(source) != {
+        "kind", "anchor", "signal_id", "scores_sha256", "universe_source", "provider_root", "price_receipts",
+    } or source["kind"] != "REPLAY_SCORES" or source["anchor"] != plan["anchor"]:
+        raise PaperError("invalid replay signal source")
+    token(source["signal_id"])
+    if source["scores_sha256"] != fingerprint_value(plan["scores"]):
+        raise PaperError("replay scores differ from the supplied signal digest")
+    universe = source["universe_source"]
+    if (not isinstance(universe, dict) or set(universe) != {"path", "sha256"}
+            or not isinstance(universe["path"], str) or not universe["path"]
+            or not isinstance(universe["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", universe["sha256"])
+            or not isinstance(source["provider_root"], str) or not source["provider_root"]):
+        raise PaperError("invalid replay market source")
+
+
+def validate_plan_time(generated_at):
+    if not isinstance(generated_at, str):
+        raise PaperError("invalid plan generation time")
+    created = datetime.fromisoformat(generated_at.replace("Z", "+00:00"))
+    if created.tzinfo is None:
+        raise PaperError("plan generation time requires a timezone")
+
+
+def validate_plan(plan, *, allow_negative_cash=False):
+    """Validate a frozen decision, independently of today's production planner.
+
+    Suggestions are historical budget references. Their numerical relationship
+    to quantity or anchor close is not a condition for reading/executing them.
+    Actual cash/fees/positions are still checked by the journal's accounting replay.
+    """
+    _validate_frozen_plan(plan, _validate_saved_source, allow_negative_cash=allow_negative_cash)
+
+
+def validate_replay_plan(plan, *, allow_negative_cash=False):
+    """Validate a derived plan for explicitly supplied in-memory research scores."""
+    _validate_frozen_plan(plan, _validate_replay_source, allow_negative_cash=allow_negative_cash)
+
+
+def _validate_frozen_plan(plan, validate_source, *, allow_negative_cash):
+    fields = {
+        "schema_version", "account_id", "cycle_id", "anchor", "trade_date", "generated_at",
+        "prior", "market", "predecessor_record_count", "universe", "scores", "anchor_closes",
+        "strategy", "execution", "source", "market_rules", "calendar_status", "ranking",
+        "sells", "buys", "target_buys", "pending_forced_exits", "eligible_unscored_holdings",
+        "ignored_signal_instruments", "estimated_sell_proceeds",
+    }
+    if not isinstance(plan, dict) or set(plan) != fields or type(plan["schema_version"]) is not int or plan["schema_version"] != 1:
+        raise PaperError("persisted plan schema mismatch")
+    token(plan["account_id"])
+    token(plan["cycle_id"])
+    token(plan["market"])
+    integer(plan["predecessor_record_count"], "predecessor_record_count")
+    current = state(plan["prior"], allow_negative_cash=allow_negative_cash)
+    if current.portfolio_id != plan["account_id"] or not current.as_of_date <= date(plan["anchor"]) < date(plan["trade_date"]):
+        raise PaperError("plan account/date/predecessor mismatch")
+    validate_plan_time(plan["generated_at"])
+    if plan["calendar_status"] not in ("VERIFIED", "PENDING_CALENDAR"):
+        raise PaperError("invalid plan calendar status")
+    strategy = strategy_config({"name": plan["strategy"]["name"], "params": plan["strategy"]})
+    if strategy != plan["strategy"]:
+        raise PaperError("persisted strategy configuration mismatch")
+    execution = execution_config(plan["execution"])
+    if execution != plan["execution"]:
+        raise PaperError("persisted execution configuration mismatch")
+    validate_rules(plan["market_rules"], plan["trade_date"])
+    eligible = _instruments(plan["universe"], "universe")
+    if not eligible or plan["universe"] != sorted(eligible):
+        raise PaperError("plan universe must be nonempty and sorted")
+    held = {p.instrument: p.quantity for p in current.positions}
+    if not isinstance(plan["anchor_closes"], dict) or set(plan["anchor_closes"]) != eligible | set(held):
+        raise PaperError("anchor price scope must equal universe and holdings")
+    validate_source(plan)
+    verify_closes(plan["source"]["price_receipts"], plan["anchor"], plan["anchor_closes"])
     scores = plan["scores"]
     if not isinstance(scores, dict) or any(
         not isinstance(i, str) or not i or (v is not None and not finite_number(v)) for i, v in scores.items()
