@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP, localcontext
 from functools import wraps
 
-from quantpits.research.accounting import ShadowPortfolioState
+from quantpits.portfolio.state import PortfolioState
 from quantpits.utils.workspace import fingerprint_value
 
 
@@ -79,7 +79,7 @@ def state(value, *, allow_negative_cash=False):
         raise PaperError("allow_negative_cash must be boolean")
     payload = dict(value)
     supplied = payload.pop("digest", None)
-    parsed = ShadowPortfolioState.from_dict(payload)
+    parsed = PortfolioState.from_dict(payload)
     if supplied is not None and supplied != parsed.digest:
         raise PaperError("state digest mismatch")
     if (parsed.cash < ZERO and not allow_negative_cash) or parsed.cash != money(parsed.cash) or any(

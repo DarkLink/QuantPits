@@ -6,9 +6,10 @@ import io
 import json
 from pathlib import Path
 
-from quantpits.research.account_comparison import AccountComparisonError, _sha, _stable_read, _comparable
+from quantpits.portfolio.market import stable_read
+from quantpits.research.account_comparison import AccountComparisonError, has_comparable_endpoint
 from quantpits.research.paper_accounting import ZERO, amount, decimal, cash_context
-from quantpits.training.persistence import atomic_write_bytes
+from quantpits.training.persistence import atomic_write_bytes, sha256_bytes
 
 
 def _display(value):
@@ -46,7 +47,7 @@ def summary_rows(report):
 
 
 def holding_rows(report):
-    available = {m["id"]: m["period"]["end"]["positions"] for m in report["members"] if _comparable(m)}
+    available = {m["id"]: m["period"]["end"]["positions"] for m in report["members"] if has_comparable_endpoint(m)}
     instruments = sorted({i for positions in available.values() for i in positions})
     rows = []
     for instrument in instruments:
@@ -257,7 +258,7 @@ def save_account_comparison(group, report, output):
         return resolved
 
     checked(output)
-    if _sha(_stable_read(group.path.parent, group.path.name)) != group.config_sha256:
+    if sha256_bytes(stable_read(group.path.parent, group.path.name)) != group.config_sha256:
         raise AccountComparisonError("group configuration changed during comparison")
     stem = "comparison_%s_%s" % (report["since"], report["date"])
     summaries, holdings = summary_rows(report), holding_rows(report)

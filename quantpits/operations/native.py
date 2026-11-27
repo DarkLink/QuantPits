@@ -254,11 +254,11 @@ class NativeSteps:
             if (entry.source_recorder_id, entry.source_experiment_name, entry.source_operation) != (source.recorder_id, source.experiment_name, source.operation):
                 raise CycleError("prediction does not use the selected fixed fit identity")
             _, identity = load_signal(ctx, {"recorder_id": entry.recorder_id, "experiment_id": entry.experiment_id}, self.request["anchor"])
-            from quantpits.research.replay import _prediction_frame
+            from quantpits.portfolio.signals import prediction_frame
             raw_prediction = Path(identity["path"]).read_bytes()
             if sha256_bytes(raw_prediction) != identity["sha256"]:
                 raise CycleError("prediction changed during snapshot observation")
-            actual = _prediction_frame(raw_prediction, key)
+            actual = prediction_frame(raw_prediction, key)
             if (min(actual), max(actual), sum(len(rows) for rows in actual.values())) != (entry.prediction_start, entry.prediction_end, entry.prediction_rows):
                 raise CycleError("prediction actual coverage differs from its native record")
             entries.append(entry)

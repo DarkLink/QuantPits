@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
 from dataclasses import dataclass
 from itertools import combinations
@@ -11,14 +10,15 @@ from pathlib import Path
 import yaml
 
 from quantpits.evidence.inspection import SourceMutationObserver
+from quantpits.portfolio.market import stable_read
 from quantpits.post_trade.state import normalize_date, normalize_instrument
 from quantpits.research.account_differences import (
     actual_executions, explain_accounts, paper_executions, saved_suggestions, suggestion_digest,
 )
-from quantpits.research.historical_cycle import _stable_read
 from quantpits.research.paper_accounting import ZERO, amount, cash_context, date, decimal
 from quantpits.research.paper_market import strict_json
 from quantpits.research.paper_store import PaperStore, latest_state
+from quantpits.training.persistence import sha256_bytes
 from quantpits.utils.workspace import WorkspaceContext
 
 
@@ -47,10 +47,6 @@ class AccountGroup:
     config_sha256: str
 
 
-def _sha(raw):
-    return hashlib.sha256(raw).hexdigest()
-
-
 def _text(value, field):
     if not isinstance(value, str) or not value.strip():
         raise AccountComparisonError("%s must be non-empty text" % field)
@@ -64,7 +60,7 @@ def _path(value, base):
 
 def load_account_group(path):
     path = Path(path).expanduser().resolve(strict=True)
-    raw = _stable_read(path.parent, path.name)
+    raw = stable_read(path.parent, path.name)
 
     class Loader(yaml.SafeLoader):
         pass
@@ -106,7 +102,7 @@ def load_account_group(path):
         if not isinstance(notes, str):
             raise AccountComparisonError("member notes must be text")
         members.append(AccountMember(member_id, _text(item.get("label", member_id), "label"), item["kind"], ctx, notes))
-    return AccountGroup(path, name, tuple(members), _sha(raw))
+    return AccountGroup(path, name, tuple(members), sha256_bytes(raw))
 
 
 class _AccountReader:
@@ -119,7 +115,7 @@ class _AccountReader:
     def read(self, logical):
         if logical not in self.files:
             self.observer.add_paths((logical,))
-            raw = _stable_read(self.root, logical, allow_missing=True)
+            raw = stable_read(self.root, logical, allow_missing=True)
             self.files[logical] = (raw, self._identity(logical, raw))
         return self.files[logical][0]
 
@@ -163,7 +159,7 @@ class _AccountReader:
     def verify(self):
         try:
             for logical, (raw, identity) in self.files.items():
-                observed = _stable_read(self.root, logical, allow_missing=True)
+                observed = stable_read(self.root, logical, allow_missing=True)
                 if observed != raw or self._identity(logical, observed) != identity:
                     raise UnstableAccountRead("source changed during comparison: %s" % logical)
             for logical, names in self.directories.items():
@@ -181,7 +177,7 @@ class _AccountReader:
         self.observer.close()
 
     def inputs(self):
-        return [{"path": name, "sha256": None if raw is None else _sha(raw)}
+        return [{"path": name, "sha256": None if raw is None else sha256_bytes(raw)}
                 for name, (raw, _identity) in self.files.items()]
 
 
@@ -545,7 +541,8 @@ def _read_member(member, since, selected, readers, explain=False):
     return result
 
 
-def _comparable(member):
+def has_comparable_endpoint(member):
+    """Whether end holdings and their NAV are usable for comparison."""
     endpoint = (member.get("period") or {}).get("end")
     return bool(endpoint and endpoint["holdings_available"] and endpoint["reliable_nav"]
                 and decimal(endpoint["nav"]) > ZERO)
@@ -554,7 +551,7 @@ def _comparable(member):
 def _pair(left, right):
     pair = {"left": left["id"], "right": right["id"], "status": "unavailable", "common_holdings": None,
             "only_left": None, "only_right": None, "stock_weight_overlap": None, "quantity_differences": None}
-    if not (_comparable(left) and _comparable(right)):
+    if not (has_comparable_endpoint(left) and has_comparable_endpoint(right)):
         return pair
     a, b = left["period"]["end"]["positions"], right["period"]["end"]["positions"]
     common = sorted(set(a) & set(b))

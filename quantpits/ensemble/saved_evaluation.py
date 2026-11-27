@@ -9,8 +9,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from quantpits.portfolio.signals import prediction_frame
 from quantpits.research.paper_market import PaperMarket, load_signal, strict_json
-from quantpits.research.replay import _prediction_frame
 from quantpits.training.persistence import atomic_write_bytes
 from quantpits.training.records import parse_training_record_document
 from quantpits.utils.workspace import fingerprint_file
@@ -55,7 +55,7 @@ def _read_prediction(ctx, source, anchor, checksum):
     from quantpits.training.persistence import sha256_bytes
     if sha256_bytes(raw) != identity["sha256"] or identity["sha256"] != checksum:
         raise ValueError("saved prediction digest differs from the fixed cycle")
-    decoded = _prediction_frame(raw, "saved signal")
+    decoded = prediction_frame(raw, "saved signal")
     pairs = [(pd.Timestamp(day), instrument, value) for day, rows in decoded.items() for instrument, value in rows]
     index = pd.MultiIndex.from_tuples([(d, i) for d, i, _ in pairs], names=["datetime", "instrument"])
     score = pd.Series(pd.to_numeric([v for _, _, v in pairs], errors="raise"), index=index, name="score")

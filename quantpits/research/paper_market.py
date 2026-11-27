@@ -10,8 +10,8 @@ from contextlib import closing
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from quantpits.research.historical_cycle import QlibCashPriceObserver, _stable_read, _digest_payload
-from quantpits.research.replay import _prediction_frame, _universe_at, _universe_intervals
+from quantpits.portfolio.market import QlibCashPriceObserver, digest_payload, stable_read
+from quantpits.portfolio.signals import prediction_frame, universe_at, universe_intervals
 from quantpits.research.paper_accounting import PaperError, amount, date, token
 from quantpits.training.persistence import sha256_bytes
 from quantpits.runtime.mlflow_integrity import inspect_tracking_backend_presence, resolve_mlflow_resource_uri
@@ -69,7 +69,7 @@ def verify_closes(receipts, selected, expected):
         raise PaperError("exact close receipt required")
     receipt = dict(matches[0])
     checksum = receipt.pop("digest")
-    if checksum != _digest_payload(receipt):
+    if checksum != digest_payload(receipt):
         raise PaperError("close receipt digest mismatch")
     rows = receipt["rows"]
     if [r["instrument"] for r in rows] != sorted(expected) or receipt["requested_instruments"] != sorted(expected):
@@ -88,7 +88,7 @@ def verify_closes(receipts, selected, expected):
 
 
 class PaperMarket:
-    """Reuse the research float32 observer and its stable-read boundary."""
+    """Read paper market inputs through the shared cash-price observer."""
     def __init__(self, provider_root):
         self.root = Path(provider_root).expanduser().resolve(strict=True)
         self.calendar = self._calendar("calendars/day.txt")
@@ -101,7 +101,7 @@ class PaperMarket:
         self.evidence = {}
 
     def _calendar(self, logical):
-        raw = _stable_read(self.root, logical)
+        raw = stable_read(self.root, logical)
         dates = tuple(date(line.strip()) for line in raw.decode("utf-8").splitlines() if line.strip())
         if not dates or dates != tuple(sorted(set(dates))):
             raise PaperError("invalid trading calendar")
@@ -118,8 +118,8 @@ class PaperMarket:
 
     def universe(self, market, anchor):
         token(market)
-        raw = _stable_read(self.root, "instruments/%s.txt" % market)
-        members = _universe_at(_universe_intervals(raw), anchor)
+        raw = stable_read(self.root, "instruments/%s.txt" % market)
+        members = universe_at(universe_intervals(raw), anchor)
         return list(sorted(members)), {"path": str(self.root / "instruments" / (market + ".txt")),
                                        "sha256": sha256_bytes(raw)}
 
@@ -185,8 +185,8 @@ def _read_run(ctx, source):
     else:
         import yaml
         logical = "%s/%s/meta.yaml" % (source["experiment_id"], source["recorder_id"])
-        metadata = yaml.safe_load(_stable_read(resource.canonical_path, logical))
-        experiment = yaml.safe_load(_stable_read(resource.canonical_path, "%s/meta.yaml" % source["experiment_id"]))
+        metadata = yaml.safe_load(stable_read(resource.canonical_path, logical))
+        experiment = yaml.safe_load(stable_read(resource.canonical_path, "%s/meta.yaml" % source["experiment_id"]))
         if experiment.get("lifecycle_stage") != "active":
             raise PaperError("signal experiment is inactive")
         run_id = metadata.get("run_id", metadata.get("run_uuid"))
@@ -236,9 +236,9 @@ def load_signal(ctx, source, anchor):
         frame = frame.set_index(["datetime", "instrument"])[["score"]]
         stream = io.BytesIO()
         frame.to_pickle(stream)
-        decoded = _prediction_frame(stream.getvalue(), "signal")
+        decoded = prediction_frame(stream.getvalue(), "signal")
     else:
-        decoded = _prediction_frame(raw, "signal")
+        decoded = prediction_frame(raw, "signal")
     if anchor not in decoded:
         raise PaperError("signal has no rows at selected anchor")
     scores = {i: float(v) if finite_number(v) else None for i, v in decoded[anchor]}

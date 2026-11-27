@@ -611,6 +611,7 @@ The `quantpits/utils/` directory provides shared capabilities for all scripts, e
 | `training/` | Static/CPCV plans, pure recovery classifier, immutable target evidence, workspace lease, State V3, retryable publication/closure, and service lifecycle | Training and predict-only |
 | `rolling/` | Canonical Rolling target/fold/window/run identity, version-aware single-snapshot readonly state classifier, Prepared/Resolved plans, and the legacy adapter boundary | Rolling plans, diagnostics, and the legacy execution gate |
 | `order/` | Order command, prepared source, execution service, pure opinion calculation, atomic persistence, and actual artifact ledger | Order generation |
+| `portfolio/` | Shared position state, prediction and universe parsing, and read-only cash price observation | Paper, account comparison, saved signal evaluation, project cycles |
 | `ensemble/` | Ensemble fusion service, I/O, and reporting layer: explicit config loading, workspace-bound execution paths, plan/render, manifest, OperatorLog linkage, prediction persistence, fusion ledger, correlation/LOO analytics, risk/leaderboard/chart reports, and execution lifecycle | Fusion |
 | `strategy.py` | Strategy config / backtest strategy construction | Ensemble Search, Fusion, Analysis |
 | `backtest_utils.py` | Qlib backtest execution and evaluation | Ensemble Search, Fusion, Analysis |
