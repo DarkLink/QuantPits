@@ -1,5 +1,7 @@
 """Native cycle orders must reach the existing derived analysis consumers."""
 
+import hashlib
+
 import pandas as pd
 import pytest
 
@@ -137,7 +139,8 @@ def test_formal_run_analysis_consumes_cycle_orders(cycle_orders, monkeypatch, ca
     # discovery, CSV loading, ranking and discrepancy calculations remain real.
     monkeypatch.setattr(analyzer, "calculate_slippage_and_delay", lambda: pd.DataFrame())
     monkeypatch.setattr(analyzer, "calculate_path_dependency", lambda: pd.DataFrame())
-    monkeypatch.setattr(analyzer, "analyze_explicit_costs", lambda: {})
+    monkeypatch.setattr(analyzer, "analyze_explicit_costs",
+                        lambda: {"fee_ratio": 0.0005, "total_fees": 10.0, "total_dividend": 5.0})
     monkeypatch.setattr(ra, "ExecutionAnalyzer", lambda **k: analyzer)
     portfolio = MagicMock()
     portfolio.describe_return_period.return_value = {"sample_count": 0}
@@ -152,10 +155,12 @@ def test_formal_run_analysis_consumes_cycle_orders(cycle_orders, monkeypatch, ca
     monkeypatch.setattr(sys, "argv", ["run_analysis", "--output", "output/test_report.md"])
     status = ra.main()
     text = (root / "output/test_report.md").read_text()
+    selection = []
     if conflict:
         assert status == 1
         assert "Order Suggestion Analysis Unresolved" in text
         assert "Conflicting buy suggestions" in text
+        assert ledger.buy_csv in text
         assert "completed successfully" not in capsys.readouterr().out
         assert "No measurable substitution bias" not in text
         monkeypatch.setattr(sys, "argv", ["run_analysis", "--output", "output/shareable_report.md", "--shareable"])
@@ -163,13 +168,27 @@ def test_formal_run_analysis_consumes_cycle_orders(cycle_orders, monkeypatch, ca
         shareable = (root / "output/shareable_report.md").read_text()
         assert "Order Suggestion Analysis Unresolved" in shareable
         assert str(root) not in shareable
-        monkeypatch.setattr(sys, "argv", ["run_analysis", "--output", "output/selected_report.md",
-                                         "--suggestion-file", ledger.buy_csv])
+        selection = ["--suggestion-file", ledger.buy_csv]
+        monkeypatch.setattr(sys, "argv", ["run_analysis", "--output", "output/selected_report.md", *selection])
         assert ra.main() == 0
         text = (root / "output/selected_report.md").read_text()
+    else:
+        assert status == 0
+    assert ("- **Total Dividend Accumulation (net)**: 5.00\n\n"
+            "### Order Suggestion vs Actual Discrepancy (Buys)") in text
     assert "Missed Top Buy Occurrences: 1, Substitute Buy Occurrences: 1" in text
-    assert ledger.buy_csv in text
+    assert ledger.buy_csv not in text
     assert not (root / "data/order_history").exists()
+
+    monkeypatch.setattr(sys, "argv", ["run_analysis", "--output", "output/audit_report.md",
+                                     "--include-suggestion-sources", *selection])
+    assert ra.main() == 0
+    audit_text = (root / "output/audit_report.md").read_text()
+    body, _, appendix = audit_text.partition("\n\n## Order Suggestion Sources\n")
+    assert body.splitlines()[1:] == text.splitlines()[1:]  # Ignore the generation timestamp.
+    buy_file = root / ledger.buy_csv
+    digest = hashlib.sha256(buy_file.read_bytes()).hexdigest()
+    assert appendix == f"- Suggestion source (2026-10-27 buy): {buy_file} [sha256 {digest}]"
 
 
 @pytest.mark.parametrize("conflict", [False, True])

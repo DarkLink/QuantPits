@@ -38,6 +38,8 @@ def main():
     parser.add_argument('--shareable', action='store_true', help="Redact monetary amounts and individual stock details for sharing")
     parser.add_argument('--suggestion-file', action='append', default=[],
                         help='Select an actual suggestion file for a conflicting day (repeatable; workspace relative or absolute)')
+    parser.add_argument('--include-suggestion-sources', action='store_true',
+                        help='Append order suggestion paths and SHA-256 hashes to a private report')
     args = parser.parse_args()
 
     print("Initializing Qlib...")
@@ -296,10 +298,6 @@ def main():
         detail = ("Source resolution failed; inspect an ordinary report for candidate paths."
                   if args.shareable else discrepancy_error)
         report.append("- Substitution counts and impact unavailable: %s" % detail)
-    if discrepancy and not args.shareable:
-        for source in discrepancy.get('suggestion_sources', []):
-            report.append("- Suggestion source (%s %s): %s [sha256 %s]" % (
-                source['date'], source['direction'], "; ".join(source['paths']), source['sha256']))
     if discrepancy:
         report.append("\n### Order Suggestion vs Actual Discrepancy (Buys)")
         if discrepancy.get('total_missed_count', 0) > 0:
@@ -656,6 +654,14 @@ def main():
                         
                 report.append("\n*(Detailed manual trade PnL tracking and T+5 returns require dual-ledger system integration)*")
             
+    suggestion_sources = (discrepancy or {}).get('suggestion_sources', [])
+    if args.include_suggestion_sources and not args.shareable and suggestion_sources:
+        report.append("\n## Order Suggestion Sources")
+        for source in suggestion_sources:
+            paths = "; ".join(source['paths'])
+            report.append(f"- Suggestion source ({source['date']} {source['direction']}): "
+                          f"{paths} [sha256 {source['sha256']}]")
+
     if args.shareable:
         report.append("\n---\n**Disclaimer**: This report is for informational purposes only and does not constitute financial advice. Sensitive data, including market names, monetary amounts, and specific transaction details, have been redacted or rounded. Performance metrics shown are based on historical data and do not guarantee future results.")
 

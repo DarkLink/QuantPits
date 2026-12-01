@@ -50,7 +50,7 @@ python quantpits/scripts/run_analysis.py \
 
 账户比较的 `--since` 使用该日**收盘**为起点。例如合成估值在周四、周五、下周一、周二为100、110、121、132，无外部现金流：分析从周五到周二会包含周五10%，累计32%；账户比较从周五收盘到周二只有20%。要采用相同收盘起点，可在分析中选择周五之后的首个实际收益日（此例为周一），并核对报告的前值日期是周五。不要按自然日猜交易日。两边现有现金流和收益计算保持原样。
 
-替代买入影响及相关平均收益只在数值有限时显示百分比：正值Gain、负值Loss、实际0为Neutral；NaN、None、缺字段和无穷值为N/A／未知，不填0。数据不足或待观察可能有多种原因，未提供具体原因时不直接断言是T+5未成熟。错失／替代次数和可用建议来源仍保留；dashboard不将未知收益画成零柱，深度分析也保持未知。
+替代买入影响及相关平均收益只在数值有限时显示百分比：正值Gain、负值Loss、实际0为Neutral；NaN、None、缺字段和无穷值为N/A／未知，不填0。数据不足或待观察可能有多种原因，未提供具体原因时不直接断言是T+5未成熟。Markdown 报告展示错失和替代买入次数等汇总指标。面板只绘制已知收益，深度分析保留未知状态。
 
 ### 3. 交互式可视化看板 (Interactive Visual Dashboard)
 
@@ -179,7 +179,8 @@ python quantpits/scripts/run_analysis.py --models gru_Alpha158 --shareable --out
 - **运行与归档逻辑 (Execution & Archiving)**：
   - 分类引擎现在支持**增量执行 (Incremental Classification)**。在日常执行 `prod_post_trade.py` 时，分类引擎将只对当日新产生的交易进行溯源匹配，并安全地合并结果，**绝对不会覆盖或篡改任何你曾经进行过的历史人工校验或修正数据**。
   - 分类、替代买入分析及深度分析共同发现当前账户的 `data/order_history/`、`output/` 顶层和 `output/cycles/*/*/orders/`。历史目录不存在也可读取周期订单；不递归扫描融合／实验目录或其他账户。按建议文件名尾部的**执行日**匹配，支持纯日期、模型／ensemble 前缀及 `YYYYMMDD`，保留买卖方向和推荐行序。
-  - 同日同方向、字节完全相同的副本只计一次；内容不同会列明候选文件，不能取并集或按修改时间选最新。分类结果保留 `suggestion_paths`／`suggestion_sha256`；摩擦结果保留 `suggestion_sources`，普通报告与面板可查看实际来源。
+  - 同日同方向、字节完全相同的副本只计一次；内容不同会列明候选文件，不能取并集或按修改时间选最新。分类结果包含 `suggestion_paths` 和 `suggestion_sha256`。替代买入分析结果通过 `suggestion_sources` 提供来源路径和哈希，可在面板的 **Order suggestion sources** 中展开查看。
+  - 周度执行复盘需要留档时，给 `run_analysis.py` 加 `--include-suggestion-sources`，即可在报告末尾附上逐日采用的建议路径与 SHA-256。`--shareable` 优先隐藏这份附录。
   - 报告遇到冲突或损坏建议时会标记订单分析未解析，不展示成零损失；CLI 保存其他分析后返回非零。核对实际采用文件后，可重复传入 `python -m quantpits.scripts.run_analysis --suggestion-file output/cycles/<project>/<cycle>/orders/buy_suggestion_ensemble_<execution-date>.csv`，每个冲突的日期／方向选择一个文件。此参数支持工作区相对路径或绝对路径，只能选已发现的建议。
   - 程序调用保留 `ExecutionAnalyzer.analyze_order_discrepancies(order_dir, ...)` 的单目录能力；正式账户分析使用 `workspace_root=...`，可用 `suggestion_files=[绝对路径, ...]` 明确选择。`classify_trades(workspace_root=..., suggestion_files=[...])` 使用同一合同。唯一来源不需额外参数。
   - post_trade 分类是账务提交后的派生步骤，来源冲突记录为分类失败／警告，不回滚账务。修复读取不会自动重算旧分类；历史修复须另行限定日期并保护人工修改，不能依赖旧事务 resume 自动重分类。周期原件及其 manifest／progress 引用保持原位，无需复制到历史目录。

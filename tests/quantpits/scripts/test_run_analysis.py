@@ -61,7 +61,9 @@ def test_substitution_display_distinguishes_unknown_zero_and_mature_returns(mock
         expected = format(value, '.1%' if shareable else '.4%')
         assert section.count(expected) == 5
         assert 'N/A' not in section
-    assert ('cycle/buy.csv' in report) == (not shareable)
+    assert "Suggestion source (" not in report
+    assert "cycle/buy.csv" not in report
+    assert "a" * 64 not in report
 
 
 @pytest.mark.parametrize("start,expected", [("2024-05-10", "2024-05-09"), ("2024-05-11", "2024-05-10")])
@@ -758,7 +760,9 @@ def test_main_shareable_comprehensive(mock_port, mock_exec, mock_ens, mock_singl
         "total_days_with_misses": 1,
         "avg_missed_buys_return": 0.02,
         "theoretical_avg_substitute_return": 0.03,
-        "realized_avg_substitute_return": 0.03
+        "realized_avg_substitute_return": 0.03,
+        "suggestion_sources": [{"date": "2024-07-08", "direction": "buy",
+                                "paths": ["cycle/buy.csv"], "sha256": "a" * 64}],
     }
     mock_ex.trade_log = pd.DataFrame({"trade_class": ["S"], "成交金额": [100000], "交易类别": ["买入"]})
     
@@ -795,7 +799,9 @@ def test_main_shareable_comprehensive(mock_port, mock_exec, mock_ens, mock_singl
     mock_pa.calculate_classified_returns.return_value = {"class_df": pd.DataFrame({"S": [0.1]}), "manual_buys": pd.DataFrame(), "manual_sells": pd.DataFrame()}
 
     report_path = str(workspace / "output" / "shareable_full.md")
-    with patch.object(sys, 'argv', ['script.py', '--models', 'm1', 'm2', '--start-date', '2024-07-01', '--end-date', '2024-08-31', '--output', 'output/shareable_full.md', '--shareable']):
+    with patch.object(sys, 'argv', ['script.py', '--models', 'm1', 'm2', '--start-date', '2024-07-01',
+                                    '--end-date', '2024-08-31', '--output', 'output/shareable_full.md',
+                                    '--shareable', '--include-suggestion-sources']):
         ra.main()
     
     assert os.path.exists(report_path)
@@ -803,6 +809,9 @@ def test_main_shareable_comprehensive(mock_port, mock_exec, mock_ens, mock_singl
         content = f.read()
     
     assert "Comprehensive Analysis Report (Shareable)" in content
+    assert "Order Suggestion Sources" not in content
+    assert "cycle/buy.csv" not in content
+    assert "a" * 64 not in content
     assert "~1 Months (Summer 2024 - Summer 2024)" in content # (2024-2024)*12 + 8-7=1
     assert "Rank IC Mean**: 0.1" in content # ensemble_metrics shareable (line 162)
     assert "Drop `m1` -> impact on Sharpe: +0.1" in content # marginal shareable (line 154)
