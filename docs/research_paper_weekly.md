@@ -165,3 +165,5 @@ trace = replay_paper(
 每期执行日为锚点后的下一实际交易日，`through` 是估值截止日。输出保留初始估值和之后的每个实际交易日。可传入同格式的 `events`，事件须属于回放区间，并按 booking date 和 ID 一次性入账。模拟负开账现金需要显式设置 `allow_initial_negative_cash=True`，仍使用 paper 的债务约束。
 
 `cycles` 按请求顺序保留周期、信号摘要和结算结果。实际日历未覆盖或整个执行面无开盘价且未明确全部停牌时，回放返回 `WAITING_FOR_DATA`。运行中的行情观察或记账失败返回 `FAILED`。`stop` 给出阶段、日期和原因，已有轨迹仍可查看，受前序影响的未运行周期标记 `BLOCKED_PREDECESSOR`。逐日 `STALE`、`PARTIAL` 和未知 NAV 保留在 `valuations`。回放计划的 `REPLAY_SCORES` 来源只供研究使用，正式账本继续接收 `FILE` 和 `MLFLOW` 来源。
+
+已退役的历史 shadow 回放、周期和窗口命令保留在 `v0.5.0-alpha` 标签。查看旧产物时沿用原记录和归档版本。需要复算时，使用记录绑定的源码版本和当时保存的输入。

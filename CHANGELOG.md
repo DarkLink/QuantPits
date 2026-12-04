@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- Retired the historical shadow replay, accounting, and window tools, including
+  `research_replay`, `research_shadow_cycle`, `research_shadow_window`, and
+  `research_shadow_window_publish`. The `v0.5.0-alpha` tag retains those commands
+  for archived records. For new fixed-signal research, use the
+  [continuous paper replay API](docs/en/research_paper_weekly.md#historical-replay-in-python).
+
 ## [0.5.0-alpha] - 2026-10-31
 
 This release completes the **post-refactor consolidation**: it retires the experimental forward research pipeline and the unwired rolling execution/capability protocols, trimming ~57,000 lines of code, tests, and documentation while keeping the weekly multi-account `run_cycle` workflow, independent paper accounts, static/CPCV training, legacy rolling CLI, post-trade settlement, and order generation intact.
