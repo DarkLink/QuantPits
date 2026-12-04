@@ -248,7 +248,7 @@ Declare the groups under `combos` in `config/ensemble_config.json`. This example
 }
 ```
 
-- Declare at least two nonempty groups. Each resolved model key can appear once. The engine derives `models` in group order. An explicit `models` list must resolve to the same members. Include that list with canonical keys to show per-model opinions in the order report.
+- Declare at least two nonempty groups. Each resolved model key can appear once. The engine derives `models` in group order. An explicit `models` list must resolve to the same members. The order report reads the groups and member recorders from the saved fusion record.
 - Groups are equally weighted by default. Explicit `group_weights` must cover every group, use finite nonnegative numbers, and have a positive total. The engine normalizes them. This method requires `--norm-method rank`.
 - For each trading session, compute percentile ranks among each model's available scores, average the available members in each group, and rank the group means. Ties use average ranks and a singleton ranks at `1.0`. After the second ranking, a missing group contributes `0.5`. An instrument needs a score from a positive-weight group to enter the output. Saving requires valid scores on the anchor session.
 - The execution plan, manifest, configuration snapshots, and backtest ledger record the groups, their order, and normalized weights. `family_rerank_loo_corr` measures score correlation after removing one member and recomputing the fusion. The snapshot gives reasons for undefined results in `unavailable`.

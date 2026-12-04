@@ -78,6 +78,8 @@ sibling temporary file and replacement.
 Planning and execution share one prepared prediction source. Execution loads the recorder id resolved during planning
 instead of reopening mappings to select a source again, and model opinions reuse the same configuration snapshot.
 
+For `family_rerank`, the order report takes membership and group order from the saved record for the fused signal. It loads a member's predictions when the saved recorder matches the supplied training records. Missing or conflicting sources appear as warnings, and available members still produce opinions.
+
 ---
 
 ## Save complete candidates and prepare quantities from current cash and cash-open observations

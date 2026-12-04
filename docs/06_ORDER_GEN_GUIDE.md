@@ -77,6 +77,8 @@ python quantpits/scripts/order_gen.py --dry-run --verbose
 计划解析与真实执行共享同一个 prepared prediction source。真实执行按计划中已经解析的 recorder id
 加载预测，不会在执行中重新读取映射并选择另一个来源；多模型意见也复用同一次配置快照。
 
+`family_rerank` 的多模型意见采用所用融合 recorder 保存的成员及分组顺序。成员的 recorder 与本次训练记录匹配时才读取预测。缺失或不匹配的来源在意见报告中显示为警告，其他可用来源继续生成意见。
+
 ---
 
 ## 保存完整候选并按当前现金／开盘观察准备数量
