@@ -42,6 +42,7 @@ from quantpits.runtime import (
     write_run_manifest,
 )
 from quantpits.utils.ensemble_plan import (
+    EnsemblePlanError,
     build_ensemble_command_plan,
     resolve_ensemble_combos,
 )
@@ -147,6 +148,13 @@ def prepare_ensemble_run(
         train_records=config.train_records,
         ensemble_config=config.ensemble_config,
     )
+    if any(combo.family_rerank for combo in combos) and resolved_options.norm_method != "rank":
+        raise EnsemblePlanError("family_rerank requires --norm-method rank")
+    expected = resolved_options.expected_family_rerank
+    if expected is not None:
+        family = combos[0].family_rerank
+        if len(combos) != 1 or expected != (family.fingerprint if family else "none"):
+            raise EnsemblePlanError("family_rerank configuration changed since cycle capture")
     plan = build_ensemble_command_plan(
         ctx=ctx,
         args=args,
@@ -323,6 +331,8 @@ class EnsembleFusionService:
             )
             require_mlflow_integrity(report)
         strict_bundle: StrictPredictionBundle | None = None
+        include_raw = any(combo.family_rerank for combo in execution.prepared.combos)
+        raw_df = None
         if self.hooks.load_prediction_bundle is not None:
             strict_bundle = self.hooks.load_prediction_bundle(
                 execution.train_records,
@@ -330,10 +340,12 @@ class EnsembleFusionService:
                 workspace_root=execution.prepared.ctx.root,
                 expected_anchor=execution.anchor_date,
                 norm_method=execution.options.norm_method,
+                **({"include_raw": True} if include_raw else {}),
             )
             norm_df = strict_bundle.norm_df
             model_metrics = dict(strict_bundle.model_metrics)
             loaded_models = strict_bundle.loaded_models
+            raw_df = strict_bundle.raw_df if include_raw else None
         else:
             norm_df, model_metrics, loaded_models = self.hooks.load_selected_predictions(
                 execution.train_records,
@@ -345,11 +357,19 @@ class EnsembleFusionService:
         norm_df = self.hooks.filter_norm_df_by_args(norm_df, execution.args)
         if norm_df.empty:
             raise EmptyPredictionWindowError("过滤后没有预测数据，请检查日期参数。")
+        if include_raw:
+            if raw_df is None:
+                raise EnsembleExecutionError("family_rerank requires strictly loaded raw predictions")
+            assert_exact_members(all_needed_models, tuple(raw_df.columns), layer="raw prediction columns")
+            if raw_df.index.has_duplicates:
+                raise EnsembleExecutionError("family_rerank requires unique prediction index rows")
+            raw_df = raw_df.loc[norm_df.index]
         return LoadedPredictionBundle(
             norm_df=norm_df,
             model_metrics=model_metrics,
             loaded_models=tuple(loaded_models),
             evidence=tuple(strict_bundle.evidence) if strict_bundle is not None else (),
+            raw_df=raw_df,
         )
 
     def _execute_combos(
@@ -366,6 +386,8 @@ class EnsembleFusionService:
         for combo in execution.prepared.combos:
             combo_name = combo.name
             valid_models = list(valid_models_for_combo(combo, bundle.loaded_models))
+            family = combo.family_rerank
+            family_args = {"family_rerank": family, "raw_df": bundle.raw_df} if family else {}
 
             result = self.hooks.run_single_combo(
                 combo_name=combo_name,
@@ -382,7 +404,12 @@ class EnsembleFusionService:
                 experiment_name=execution.experiment_name,
                 args=execution.args,
                 is_default=combo.is_default,
+                **family_args,
             )
+            if family:
+                metadata = dict(family.metadata(), method=combo.method)
+                if not result or any(result.get(key) != value for key, value in metadata.items()):
+                    raise EnsembleExecutionError(f"combo {combo_name!r} has no matching family_rerank result")
             if result:
                 result.setdefault("declared_models", list(combo.declared_models or combo.models))
                 result.setdefault("resolved_models", list(combo.models))

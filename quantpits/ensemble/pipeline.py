@@ -10,6 +10,11 @@ from typing import Any
 
 import pandas as pd
 
+from quantpits.ensemble.analytics import FAMILY_RERANK_LOO_METHOD, calculate_family_loo
+from quantpits.ensemble.execution import EnsembleExecutionError
+from quantpits.ensemble.transforms import combine_family_ranks, rank_family_members
+from quantpits.utils.ensemble_utils import FAMILY_RERANK, FamilyRerankSpec
+
 
 @dataclass(frozen=True)
 class SingleComboPipelineRequest:
@@ -29,6 +34,8 @@ class SingleComboPipelineRequest:
     experiment_name: str
     args: Any
     is_default: bool = False
+    family_rerank: FamilyRerankSpec | None = None
+    raw_df: pd.DataFrame | None = None
 
 
 @dataclass(frozen=True)
@@ -45,6 +52,7 @@ class SingleComboPipelineResult:
     contributions: Mapping[str, Mapping[str, float]]
     recorder_id: str | None = None
     output_evidence: Mapping[str, Any] | None = None
+    family_rerank: FamilyRerankSpec | None = None
 
     def to_legacy_dict(self) -> dict[str, Any]:
         return {
@@ -58,6 +66,7 @@ class SingleComboPipelineResult:
             "contributions": dict(self.contributions),
             "recorder_id": self.recorder_id,
             "output_evidence": dict(self.output_evidence or {}),
+            **(self.family_rerank.metadata() if self.family_rerank else {}),
         }
 
 
@@ -141,6 +150,7 @@ def _default_save_predictions(
     source_anchors=None,
     run_id=None,
     plan_fingerprint=None,
+    family_rerank=None,
 ):
     from quantpits.ensemble.persistence import (
         PredictionSaveRequest,
@@ -167,12 +177,13 @@ def _default_save_predictions(
             source_anchors=source_anchors,
             run_id=run_id,
             plan_fingerprint=plan_fingerprint,
+            family_rerank=family_rerank,
         ),
         output_inspector=__import__(
             "quantpits.ensemble.persistence", fromlist=["inspect_saved_recorder"]
         ).inspect_saved_recorder,
     )
-    return result.returned_ref
+    return result if family_rerank else result.returned_ref
 
 
 def _default_append_to_fusion_ledger(
@@ -191,6 +202,8 @@ def _default_append_to_fusion_ledger(
     source_anchors: Mapping[str, str] | None = None,
     run_id: str | None = None,
     plan_fingerprint: str | None = None,
+    family_rerank: FamilyRerankSpec | None = None,
+    loo_unavailable: Mapping[str, str] | None = None,
 ):
     from quantpits.ensemble.ledger import FusionLedgerEntry, append_fusion_ledger
 
@@ -211,6 +224,8 @@ def _default_append_to_fusion_ledger(
             source_anchors=source_anchors or {},
             run_id=run_id,
             plan_fingerprint=plan_fingerprint,
+            family_rerank=family_rerank,
+            loo_unavailable=loo_unavailable,
         ),
     )
 
@@ -337,7 +352,9 @@ def _append_ledger_best_effort(
     combo_norm_df: pd.DataFrame,
     leaderboard_df: pd.DataFrame,
     contributions: Mapping[str, Mapping[str, float]],
+    loo_unavailable: Mapping[str, str],
 ) -> None:
+    family = request.family_rerank
     try:
         hooks.append_to_fusion_ledger(
             workspace_root=workspace_root or hooks.get_workspace_root(),
@@ -364,6 +381,7 @@ def _append_ledger_best_effort(
             },
             run_id=_arg_value(request.args, "run_id"),
             plan_fingerprint=_arg_value(request.args, "plan_fingerprint"),
+            **({"family_rerank": family, "loo_unavailable": loo_unavailable} if family else {}),
         )
     except Exception as exc:
         print(f"[Ledger] 写入失败（非致命）: {exc}")
@@ -392,12 +410,28 @@ def run_single_combo_pipeline(
     drop_n = request.model_config.get("DropN", 3)
     benchmark = request.model_config.get("benchmark", "SH000300")
 
+    family = request.family_rerank
+    if (request.method == FAMILY_RERANK) != (family is not None):
+        raise EnsembleExecutionError("family_rerank requires resolved groups and group weights")
     combo_models = _combo_models(request.selected_models, request.norm_df)
     if not combo_models:
         print(f"Warning: combo {request.combo_name} 没有有效模型，跳过")
         return None
 
-    combo_norm_df = request.norm_df[combo_models].dropna(how="any")
+    if family:
+        if tuple(combo_models) != family.models or request.raw_df is None:
+            raise EnsembleExecutionError("family_rerank requires raw scores for every resolved group member")
+        try:
+            member_ranks = rank_family_members(request.raw_df[combo_models])
+            final_score = combine_family_ranks(member_ranks, family)
+        except (ValueError, TypeError, KeyError) as exc:
+            raise EnsembleExecutionError(f"invalid family_rerank predictions: {exc}") from exc
+        if pd.Timestamp(request.anchor_date) not in final_score.index.get_level_values("datetime"):
+            raise EnsembleExecutionError(f"family_rerank has no score at anchor {request.anchor_date}")
+        combo_norm_df = member_ranks.loc[final_score.index]
+        final_weights, static_weights, is_dynamic = None, None, False
+    else:
+        combo_norm_df = request.norm_df[combo_models].dropna(how="any")
     combo_metrics = {
         model_name: request.model_metrics.get(model_name, 0)
         for model_name in combo_models
@@ -411,22 +445,21 @@ def run_single_combo_pipeline(
         combo_name=request.combo_name,
     )
 
-    combo_ensemble_config = dict(request.ensemble_config)
-    final_weights, static_weights, is_dynamic = hooks.calculate_weights(
-        combo_norm_df,
-        combo_metrics,
-        request.method,
-        request.model_config,
-        combo_ensemble_config,
-        request.manual_weights_str,
-    )
-
-    final_score = hooks.generate_ensemble_signal(
-        combo_norm_df,
-        final_weights,
-        static_weights,
-        is_dynamic,
-    )
+    if family is None:
+        final_weights, static_weights, is_dynamic = hooks.calculate_weights(
+            combo_norm_df,
+            combo_metrics,
+            request.method,
+            request.model_config,
+            dict(request.ensemble_config),
+            request.manual_weights_str,
+        )
+        final_score = hooks.generate_ensemble_signal(
+            combo_norm_df,
+            final_weights,
+            static_weights,
+            is_dynamic,
+        )
 
     prediction_dir = _arg_value(request.args, "prediction_dir")
     workspace_root = _valid_workspace_root(_arg_value(request.args, "workspace_root"))
@@ -452,6 +485,7 @@ def run_single_combo_pipeline(
         },
         run_id=_arg_value(request.args, "run_id"),
         plan_fingerprint=_arg_value(request.args, "plan_fingerprint"),
+        **({"family_rerank": family} if family else {}),
     )
     pred_file = getattr(saved_prediction, "returned_ref", saved_prediction)
     recorder_id = getattr(saved_prediction, "recorder_id", None)
@@ -508,13 +542,24 @@ def run_single_combo_pipeline(
     print(f"\n{'=' * 60}")
     print("Stage 9: 模型贡献度分析 (LOO)")
     print(f"{'=' * 60}")
-    contributions = hooks.calculate_loo_contribution(combo_norm_df, final_score)
-    if contributions:
+    loo_unavailable = {}
+    loo_options = {}
+    if family:
+        contributions, loo_unavailable = calculate_family_loo(member_ranks, final_score, family)
+        loo_options = {
+            "method": FAMILY_RERANK_LOO_METHOD,
+            "models": family.models,
+            "unavailable": loo_unavailable,
+        }
+    else:
+        contributions = hooks.calculate_loo_contribution(combo_norm_df, final_score)
+    if contributions or loo_unavailable:
         contribution_result = hooks.save_model_contribution_snapshot(
             output_dir=combo_output_dir,
             anchor_date=request.anchor_date,
             combo_name=request.combo_name,
             contributions=contributions,
+            **loo_options,
         )
         print(f"模型贡献度已保存: {contribution_result.path}")
 
@@ -527,6 +572,7 @@ def run_single_combo_pipeline(
             combo_norm_df=combo_norm_df,
             leaderboard_df=leaderboard_df,
             contributions=contributions,
+            loo_unavailable=loo_unavailable,
         )
 
     return SingleComboPipelineResult(
@@ -540,6 +586,7 @@ def run_single_combo_pipeline(
         contributions=contributions,
         recorder_id=recorder_id,
         output_evidence=output_evidence,
+        family_rerank=family,
     )
 
 
@@ -560,6 +607,8 @@ def run_single_combo(
     is_default=False,
     *,
     hooks: SingleComboPipelineHooks | None = None,
+    family_rerank: FamilyRerankSpec | None = None,
+    raw_df: pd.DataFrame | None = None,
 ) -> dict[str, Any] | None:
     """Legacy-compatible wrapper around :func:`run_single_combo_pipeline`."""
 
@@ -579,6 +628,8 @@ def run_single_combo(
             experiment_name=experiment_name,
             args=args,
             is_default=is_default,
+            family_rerank=family_rerank,
+            raw_df=raw_df,
         ),
         hooks=hooks,
     )

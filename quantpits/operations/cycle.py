@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from quantpits.operations.config import CycleError, contained, cycle_request, order_candidate_path, path_at, read_json, selected_fit_records
-from quantpits.operations.native import NativeSteps, next_day, ref, save_json, validate_write_context, valuation_processed, verify_refs
+from quantpits.operations.native import NativeSteps, capture_family_rerank, next_day, ref, save_json, validate_write_context, valuation_processed, verify_refs
 from quantpits.operations.process import ProcessRunner
 from quantpits.research.paper_market import PaperMarket
 from quantpits.research.paper_workflow import PaperWorkflow
@@ -156,7 +156,11 @@ def build_steps(project, request):
                       fit_sha256=fingerprint_file(fit) if fit.is_file() else None)
         if key in request["inputs"].get("fit_records", {}):
             steps[-1]["fit_records"] = request["inputs"]["fit_records"][key]
-        add(key + "-fuse", "fuse", [predict], signal=key, member=spec["producer"])
+        try:
+            family = capture_family_rerank(ctx, spec)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            family = {"family_rerank_error": "cannot capture fusion configuration: %s" % exc}
+        add(key + "-fuse", "fuse", [predict], signal=key, member=spec["producer"], **family)
     if project.prepare_rules is not None:
         producer = next(iter(project.signals.values()))["producer"]
         add("prepare-rules", "rules", member=producer)
@@ -193,6 +197,8 @@ def _preflight(project, request, step, observations=None):
         return None
     if kind == "paper_schedule":
         return "WAITING_FOR_DATA: valuation calendar through %s" % request["value_through"]
+    if kind == "fuse" and step.get("family_rerank_error"):
+        raise CycleError(step["family_rerank_error"])
     if step.get("rules_source") and not path_at(project.path.parent, step["rules_source"]).is_file():
         return "dated rules file is missing: " + step["rules_source"]
     member = project.members[step["member"]]

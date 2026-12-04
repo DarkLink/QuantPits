@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
+from quantpits.utils.ensemble_utils import FAMILY_RERANK, FamilyRerankSpec
 
 @dataclass(frozen=True)
 class PredictionSaveRequest:
@@ -34,6 +35,7 @@ class PredictionSaveRequest:
     source_anchors: Mapping[str, str] | None = None
     run_id: str | None = None
     plan_fingerprint: str | None = None
+    family_rerank: FamilyRerankSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +124,12 @@ def save_ensemble_predictions(request: PredictionSaveRequest, *, output_inspecto
     """Save ensemble predictions, records, optional CSVs, and config snapshot."""
     from quantpits.utils.predict_utils import save_predictions_to_recorder
 
+    family = request.family_rerank
+    if (request.method == FAMILY_RERANK) != (family is not None):
+        raise ValueError("family_rerank persistence requires resolved group metadata")
+    if family and (family.models != request.model_names or request.static_weights is not None or request.is_dynamic):
+        raise ValueError("family_rerank metadata must match the saved members and weight mode")
+    family_meta = family.metadata() if family else {}
     ensemble_df = request.final_score.to_frame("score")
     combo_display = request.combo_name if request.combo_name else "ensemble_raw"
     root = workspace_root_path(request.workspace_root)
@@ -136,6 +144,9 @@ def save_ensemble_predictions(request: PredictionSaveRequest, *, output_inspecto
         recorder_tags["run_id"] = request.run_id
     if request.plan_fingerprint:
         recorder_tags["plan_fingerprint"] = request.plan_fingerprint
+    if family:
+        recorder_tags["family_rerank_fingerprint"] = family.fingerprint
+    expected_tags = dict(recorder_tags, mode="fused_prediction")
     record_id = save_predictions_to_recorder(
         pred=ensemble_df,
         experiment_name="Ensemble_Fusion",
@@ -150,15 +161,7 @@ def save_ensemble_predictions(request: PredictionSaveRequest, *, output_inspecto
             record_id,
             workspace_root=root,
             experiment_name="Ensemble_Fusion",
-            expected_tags={
-                "anchor_date": request.anchor_date,
-                "weight_mode": request.method,
-                "combo_name": combo_display,
-                "mode": "fused_prediction",
-                "workspace_fingerprint": workspace_fingerprint,
-                **({"run_id": request.run_id} if request.run_id else {}),
-                **({"plan_fingerprint": request.plan_fingerprint} if request.plan_fingerprint else {}),
-            },
+            expected_tags=expected_tags,
         )
     records_file = root / "config" / "ensemble_records.json"
     records_file.parent.mkdir(parents=True, exist_ok=True)
@@ -182,6 +185,7 @@ def save_ensemble_predictions(request: PredictionSaveRequest, *, output_inspecto
         "artifact_path": (output_evidence or {}).get("artifact_path"),
         "run_id": request.run_id,
         "plan_fingerprint": request.plan_fingerprint,
+        **(dict(family_meta, method=request.method) if family else {}),
     }
     if request.is_default:
         ensemble_records["default_combo"] = combo_display
@@ -224,6 +228,7 @@ def save_ensemble_predictions(request: PredictionSaveRequest, *, output_inspecto
         "output_recorder": dict(output_evidence or {}),
         "run_id": request.run_id,
         "plan_fingerprint": request.plan_fingerprint,
+        **family_meta,
     }
     if request.combo_name:
         config_out["combo_name"] = request.combo_name

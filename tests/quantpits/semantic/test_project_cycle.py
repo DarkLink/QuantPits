@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 import pytest
+import yaml
 
 from tests.quantpits.operations.scenario import broker, scenario
 
@@ -50,6 +51,47 @@ def read(path):
 
 def rows(result):
     return {r["id"]: r for r in result["steps"]}
+
+
+def test_cycle_freezes_family_rerank_across_an_interrupted_prediction(tmp_path):
+    from tests.quantpits.operations.scenario import write_json
+
+    project = scenario(tmp_path)
+    spec = yaml.safe_load(project.read_text())
+    spec["signals"]["candidate"]["models"].append("unused")
+    project.write_text(yaml.safe_dump(spec))
+    producer = tmp_path / "paper_b"
+    fit = read(producer / "fit.json")
+    fit["models"]["unused@static"] = "second-fit"
+    write_json(producer / "fit.json", fit)
+    config_path = producer / "config/ensemble_config.json"
+    config = {"combos": {"chosen": {"method": "family_rerank", "default": True,
+                                   "groups": {"first": ["small"], "second": ["unused"]}}}}
+    write_json(config_path, config)
+
+    plan = rows(command(project, "plan"))
+    assert len(plan["candidate-fuse"]["family_rerank_fingerprint"]) == 64
+    (project.parent / "interrupt-after").write_text("candidate-predict")
+    command(project, code=130)
+    changed = read(config_path)
+    changed["combos"]["chosen"]["groups"] = {"first": ["unused"], "second": ["small"]}
+    write_json(config_path, changed)
+    result = rows(command(project, "resume", code=2))
+    assert result["candidate-predict"]["status"] == "done"
+    assert result["candidate-fuse"]["status"] == "failed"
+    assert "changed since cycle capture" in result["candidate-fuse"]["reason"]
+    assert result["paper_b-new"]["status"] == "waiting"
+    assert not (producer / "config/ensemble_records.json").exists()
+
+    write_json(config_path, config)
+    result = rows(command(project, "resume"))
+    assert result["paper_b-new"]["status"] == "done"
+    manifest = read(Path(result["candidate-fuse"]["evidence"]["manifest"]))
+    assert manifest["records"]["combos"][0]["groups"] == {
+        "first": ["small@static"], "second": ["unused@static"],
+    }
+    fixed_signal = read(Path(result["candidate-fuse"]["evidence"]["source"]))
+    assert fixed_signal["combo_meta"]["chosen"]["group_weights"] == {"first": 0.5, "second": 0.5}
 
 
 @pytest.mark.parametrize("parent_env", ["wrong", "missing"])

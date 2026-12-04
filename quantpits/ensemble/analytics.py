@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
 import numpy as np
 import pandas as pd
+
+from quantpits.ensemble.transforms import combine_family_ranks
+from quantpits.utils.ensemble_utils import FamilyRerankSpec
+
+FAMILY_RERANK_LOO_METHOD = "family_rerank_loo_corr"
 
 
 @dataclass(frozen=True)
@@ -152,19 +158,60 @@ def calculate_loo_contribution(
     return contributions
 
 
+def calculate_family_loo(
+    member_ranks: pd.DataFrame, final_score: pd.Series, spec: FamilyRerankSpec
+) -> tuple[dict[str, dict[str, float]], dict[str, str]]:
+    """Measure how the fused scores change after removing each member."""
+    contributions = {}
+    unavailable = {}
+    for model in spec.models:
+        groups = []
+        weights = []
+        for (name, members), weight in zip(spec.groups, spec.weights):
+            remaining = tuple(member for member in members if member != model)
+            if remaining:
+                groups.append((name, remaining))
+                weights.append(weight)
+        if len(groups) != len(spec.groups):
+            total = math.fsum(weights)
+            if total == 0:
+                unavailable[model] = "no_positive_weight_group"
+                continue
+            weights = [weight / total for weight in weights]
+        loo_score = combine_family_ranks(member_ranks, FamilyRerankSpec(tuple(groups), tuple(weights)))
+        full, loo = final_score.align(loo_score, join="inner")
+        if full.nunique() < 2 or loo.nunique() < 2:
+            unavailable[model] = "undefined_correlation"
+            continue
+        correlation = float(full.corr(loo))
+        if not math.isfinite(correlation):
+            unavailable[model] = "undefined_correlation"
+            continue
+        contributions[model] = {
+            "full_ic": 1.0,
+            "loo_ic": round(correlation, 6),
+            "delta": round(1.0 - correlation, 6),
+        }
+    return contributions, unavailable
+
+
 def build_model_contribution_payload(
     *,
     combo_name: str | None,
     anchor_date: str,
     contributions: Mapping[str, Mapping[str, float]],
+    method: str = "loo_ic_proxy",
+    unavailable: Mapping[str, str] | None = None,
+    models: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    """Build the legacy model contribution JSON payload."""
+    """Build the contribution snapshot with the diagnostic's method."""
 
     return {
         "combo": combo_name or "default",
         "anchor_date": anchor_date,
-        "method": "loo_ic_proxy",
+        "method": method,
         "contributions": contributions,
+        **({"models": list(models), "unavailable": dict(unavailable or {})} if method == FAMILY_RERANK_LOO_METHOD else {}),
     }
 
 
@@ -185,13 +232,19 @@ def save_model_contribution_snapshot(
     anchor_date: str,
     combo_name: str | None,
     contributions: Mapping[str, Mapping[str, float]],
+    method: str = "loo_ic_proxy",
+    unavailable: Mapping[str, str] | None = None,
+    models: tuple[str, ...] = (),
 ) -> ModelContributionSaveResult:
-    """Save the legacy model contribution JSON snapshot."""
+    """Save the model contribution JSON snapshot."""
 
     payload = build_model_contribution_payload(
         combo_name=combo_name,
         anchor_date=anchor_date,
         contributions=contributions,
+        method=method,
+        unavailable=unavailable,
+        models=models,
     )
     output_path = model_contribution_output_path(
         output_dir,

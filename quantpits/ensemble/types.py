@@ -41,6 +41,7 @@ class EnsembleRunOptions:
     json_plan: bool = False
     run_id: str | None = None
     no_manifest: bool = False
+    expected_family_rerank: str | None = None
 
 
 @dataclass(frozen=True)

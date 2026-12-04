@@ -79,6 +79,7 @@ def native(ctx, name, args):
     if name == "ensemble_fusion":
         from quantpits.scripts import ensemble_fusion
         from quantpits.ensemble.input_integrity import load_strict_prediction_bundle
+        from quantpits.ensemble import persistence
         from quantpits.ensemble.persistence import PredictionSaveRequest, save_ensemble_predictions
         from quantpits.ensemble.types import EnsembleExecutionHooks
         from quantpits.utils import predict_utils
@@ -96,7 +97,16 @@ def native(ctx, name, args):
             record(ctx, rid, "Ensemble_Fusion", kw["pred"])
             return rid
         predict_utils.save_predictions_to_recorder = save
+        def inspect(rid, *, workspace_root, experiment_name, **kwargs):
+            assert Path(workspace_root) == ctx.root
+            artifact = Path(get_recorder(rid, experiment_name).info["artifact_uri"][7:])
+            assert (artifact / "pred.pkl").is_file()
+            return {"recorder_id": rid, "experiment_id": experiment_name, "contained": True,
+                    "artifact_path": str(artifact.relative_to(ctx.root))}
+        persistence.inspect_saved_recorder = inspect
         def combo(**kw):
+            if kw.get("family_rerank"):
+                return ensemble_fusion.run_single_combo(**kw)
             models = tuple(kw["selected_models"])
             saved = save_ensemble_predictions(PredictionSaveRequest(
                 final_score=kw["norm_df"].mean(axis=1), anchor_date=kw["anchor_date"], experiment_name=kw["experiment_name"],

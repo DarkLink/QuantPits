@@ -229,11 +229,38 @@ python quantpits/scripts/ensemble_fusion.py \
 ### `dynamic` — Dynamic Allocation
 Leverages rolling 60-day window assessments targeting TopK position Sharpe Ratios to dynamically recalibrate distribution weights forward.
 
+### `family_rerank` — Two-stage cross-sectional family ranking
+
+Declare the groups under `combos` in `config/ensemble_config.json`. This example defines a single default combo.
+
+```json
+{
+  "combos": {
+    "FamilyRank": {
+      "method": "family_rerank",
+      "default": true,
+      "groups": {
+        "sequence": ["gru_Alpha360@static", "lstm_Alpha360@static"],
+        "trees": ["lightgbm_Alpha158@static"]
+      }
+    }
+  }
+}
+```
+
+- Declare at least two nonempty groups. Each resolved model key can appear once. The engine derives `models` in group order. An explicit `models` list must resolve to the same members. Include that list with canonical keys to show per-model opinions in the order report.
+- Groups are equally weighted by default. Explicit `group_weights` must cover every group, use finite nonnegative numbers, and have a positive total. The engine normalizes them. This method requires `--norm-method rank`.
+- For each trading session, compute percentile ranks among each model's available scores, average the available members in each group, and rank the group means. Ties use average ranks and a singleton ranks at `1.0`. After the second ranking, a missing group contributes `0.5`. An instrument needs a score from a positive-weight group to enter the output. Saving requires valid scores on the anchor session.
+- The execution plan, manifest, configuration snapshots, and backtest ledger record the groups, their order, and normalized weights. `family_rerank_loo_corr` measures score correlation after removing one member and recomputing the fusion. The snapshot gives reasons for undefined results in `unavailable`.
+- A `run_cycle` project explicitly selects static models and the combo name. The cycle records a fingerprint of the family configuration and checks it when resuming an unfinished fusion. Completed steps use their saved signal evidence.
+
+Select the combo with `--combo FamilyRank`. `--from-config-all` processes every enabled combo. The pure Python function is `quantpits.ensemble.transforms.family_rerank`. It takes raw predictions with a `datetime` and `instrument` index and one column per model.
+
 ## Process Flow
 
 ```text
 Stage 0: Initialize Qlib + Parse Configuration
-Stage 1: Load selected predictions + cross-sectional normalization (default: `rank`, shared across combos)
+Stage 1: Load the selected predictions, share normalized scores across linear combos, and retain raw scores for family reranking
 --- Iterated per combo ---
 Stage 2: Correlation Analysis (Confined to combo models)
 Stage 3: Compute Weights

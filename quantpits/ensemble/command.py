@@ -127,6 +127,7 @@ def build_ensemble_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-manifest", action="store_true", help="真实执行时不写 output/manifests/ensemble_fusion/<run_id>.json"
     )
+    parser.add_argument("--expected-family-rerank", help=argparse.SUPPRESS)
     return parser
 
 

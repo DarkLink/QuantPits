@@ -268,7 +268,7 @@ def calculate_loo_contribution(norm_df, final_score):
     return _calculate(norm_df, final_score)
 
 
-def save_model_contribution_snapshot(*, output_dir, anchor_date, combo_name, contributions):
+def save_model_contribution_snapshot(*, output_dir, anchor_date, combo_name, contributions, **kwargs):
     """保存 LOO 模型贡献度快照。"""
     from quantpits.ensemble.analytics import save_model_contribution_snapshot as _save
 
@@ -277,6 +277,7 @@ def save_model_contribution_snapshot(*, output_dir, anchor_date, combo_name, con
         anchor_date=anchor_date,
         combo_name=combo_name,
         contributions=contributions,
+        **kwargs,
     )
 
 
@@ -299,6 +300,8 @@ def append_to_fusion_ledger(
     source_anchors: dict = None,
     run_id: str = None,
     plan_fingerprint: str = None,
+    family_rerank=None,
+    loo_unavailable=None,
 ):
     """
     将本次 ensemble_fusion.py 的回测结果追加写入 data/fusion_run_ledger.jsonl。
@@ -341,6 +344,8 @@ def append_to_fusion_ledger(
             source_anchors=source_anchors or {},
             run_id=run_id,
             plan_fingerprint=plan_fingerprint,
+            family_rerank=family_rerank,
+            loo_unavailable=loo_unavailable,
         ),
     )
 
@@ -366,7 +371,7 @@ def save_predictions(final_score, anchor_date, experiment_name, method,
                      prediction_dir=None, save_csv=False, workspace_root=None,
                      verify_output=False, source_recorders=None,
                      source_anchors=None, run_id=None, plan_fingerprint=None,
-                     return_result=False):
+                     return_result=False, family_rerank=None):
     """
     保存融合预测和配置。
     """
@@ -396,6 +401,7 @@ def save_predictions(final_score, anchor_date, experiment_name, method,
             source_anchors=source_anchors,
             run_id=run_id,
             plan_fingerprint=plan_fingerprint,
+            family_rerank=family_rerank,
         ),
         output_inspector=inspect_saved_recorder if verify_output else None,
     )
@@ -526,7 +532,7 @@ def run_single_combo(combo_name, selected_models, method, manual_weights_str,
                      norm_df, model_metrics, loaded_models,
                      train_records, model_config, ensemble_config,
                      anchor_date, experiment_name, args,
-                     is_default=False):
+                     is_default=False, *, family_rerank=None, raw_df=None):
     """
     对单个 combo 执行完整的 Stage 2-10 流水线。
 
@@ -564,6 +570,8 @@ def run_single_combo(combo_name, selected_models, method, manual_weights_str,
             experiment_name=experiment_name,
             args=args,
             is_default=is_default,
+            family_rerank=family_rerank,
+            raw_df=raw_df,
         ),
         hooks=_single_combo_pipeline_hooks(),
     )

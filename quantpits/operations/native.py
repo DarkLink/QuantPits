@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+from argparse import Namespace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from quantpits.operations.config import CycleError, contained, path_at, read_jso
 from quantpits.research.paper_market import PaperMarket, load_signal
 from quantpits.research.paper_workflow import PaperWorkflow
 from quantpits.training.persistence import atomic_write_bytes, sha256_bytes
+from quantpits.utils.ensemble_utils import FAMILY_RERANK, parse_ensemble_config
 from quantpits.utils.workspace import fingerprint_file, fingerprint_value
 
 
@@ -80,6 +82,34 @@ def validate_write_context(ctx):
     backend = resolve_mlflow_resource_uri(ctx.mlflow_uri, workspace_root=ctx.root)
     if not backend.contained:
         raise CycleError("writer backend must stay inside its declared workspace")
+
+
+def capture_family_rerank(ctx, signal):
+    """Bind a family combo to the static members declared in the project."""
+    from quantpits.utils.ensemble_plan import resolve_ensemble_combos
+    from quantpits.utils.model_keys import make_model_key
+
+    path = ctx.config_path("ensemble_config.json")
+    if not path.is_file():
+        return {}
+    config = read_json(path)
+    combos, _ = parse_ensemble_config(config)
+    if not isinstance(combos, dict):
+        raise CycleError("ensemble combos must be a mapping")
+    chosen = combos.get(signal["combo"])
+    if not isinstance(chosen, dict) or chosen.get("method") != FAMILY_RERANK:
+        return {}
+    if signal.get("norm_method", "rank") != "rank":
+        raise CycleError("family_rerank requires rank normalization")
+    model_keys = {make_model_key(model): None for model in signal["models"]}
+    combo, = resolve_ensemble_combos(
+        args=Namespace(combo=signal["combo"]),
+        train_records={"models": model_keys},
+        ensemble_config=config,
+    )
+    if set(combo.models) != set(model_keys):
+        raise CycleError("family_rerank combo differs from the explicit signal model set")
+    return {"family_rerank_fingerprint": combo.family_rerank.fingerprint}
 
 
 class NativeSteps:
@@ -274,6 +304,8 @@ class NativeSteps:
         return evidence
 
     def _ensemble_snapshot(self, step, *, completed=False):
+        if step.get("family_rerank_error"):
+            raise CycleError(step["family_rerank_error"])
         directory, ctx = self.signal_dir(step), self.ctx(step)
         target, proof = directory / "ensemble.json", directory / "ensemble_receipt.json"
         if completed and (not target.exists() or not proof.exists()):
@@ -295,6 +327,11 @@ class NativeSteps:
         combo = combos[0]
         if set(combo.get("models", [])) != set(prediction["models"]) or len(combo["models"]) != len(prediction["models"]):
             raise CycleError("ensemble result has a different model set")
+        actual_family = combo.get("method") == FAMILY_RERANK
+        family_meta = {key: combo.get(key) for key in ("groups", "group_order", "group_weights")} if actual_family else {}
+        actual = fingerprint_value(family_meta) if actual_family else None
+        if actual != step.get("family_rerank_fingerprint"):
+            raise CycleError("ensemble result differs from the captured family_rerank configuration")
         inputs = records.get("input_models", [])
         if len(inputs) != len(prediction["models"]) or {i.get("resolved_key"): i.get("recorder_id") for i in inputs} != prediction["models"] or any(i.get("prediction_end") != self.request["anchor"] or i.get("status") != "ready" for i in inputs):
             raise CycleError("ensemble input evidence differs from this cycle predictions")
@@ -302,6 +339,8 @@ class NativeSteps:
         rid = combo.get("recorder_id")
         if not rid or output.get("recorder_id") != rid or not output.get("experiment_id"):
             raise CycleError("ensemble output has no verified recorder identity")
+        if actual_family:
+            output = dict(output, method=FAMILY_RERANK, **family_meta)
         scores, identity = load_signal(ctx, {"recorder_id": rid, "experiment_id": output["experiment_id"]}, self.request["anchor"])
         csv_path = directory / "signal.csv"
         stream = io.StringIO()
@@ -402,14 +441,17 @@ class NativeSteps:
             spec = self.project.signals[step["signal"]]
             directory = self.signal_dir(step)
             source = str(directory / "predictions.json")
-            options = EnsembleRunOptions(combo=spec["combo"], record_file=source, norm_method=spec.get("norm_method", "rank"))
+            expected = step.get("family_rerank_fingerprint", "none")
+            options = EnsembleRunOptions(combo=spec["combo"], record_file=source, norm_method=spec.get("norm_method", "rank"),
+                                         expected_family_rerank=expected)
             prepared = prepare_ensemble_run(ctx=ctx, options=options, cli_args=())
             keys = set(read_json(source)["models"])
             if len(prepared.combos) != 1 or set(prepared.combos[0].models) != keys:
                 raise CycleError("configured fusion combo differs from the explicit signal model set")
             return self.invoke(step, "ensemble_fusion", ["--combo", spec["combo"], "--record-file", source,
                 "--norm-method", spec.get("norm_method", "rank"), "--no-backtest", "--no-charts", "--save-csv",
-                "--output-dir", str(directory / "fusion"), "--prediction-dir", str(directory / "native_predictions"), "--run-id", step["run_id"]])
+                "--output-dir", str(directory / "fusion"), "--prediction-dir", str(directory / "native_predictions"),
+                "--run-id", step["run_id"], "--expected-family-rerank", expected])
         if kind in ("settle", "value", "paper_plan"):
             arguments = ["--workspace", str(ctx.root), "--mlflow-uri", ctx.mlflow_uri, "--qlib-data-dir", str(ctx.qlib_data_dir)]
             if kind == "settle":

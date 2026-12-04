@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 from quantpits.config_contracts.core import ValidationMessage
+from quantpits.utils.ensemble_utils import FAMILY_RERANK, parse_family_rerank
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 STEP_RE = re.compile(r"^\d+[MY]$")
@@ -190,7 +191,7 @@ def validate_ensemble_config(data: Dict[str, Any], *, path: str = "config/ensemb
         messages.append(_msg("error", "missing-combos", path, "ensemble config must define at least one combo."))
         return messages
     default_count = 0
-    allowed_methods = {"equal", "manual", "icir_weighted", "dynamic"}
+    allowed_methods = {"equal", "manual", "icir_weighted", "dynamic", FAMILY_RERANK}
     for name, combo in combos.items():
         combo_path = f"{path}:combos.{name}"
         if not isinstance(combo, dict):
@@ -206,18 +207,23 @@ def validate_ensemble_config(data: Dict[str, Any], *, path: str = "config/ensemb
             default_count += 1
         if combo.get("default") and not enabled:
             messages.append(_msg("error", "disabled-default-combo", combo_path, "A disabled combo cannot be the production default."))
+        method = combo.get("method", "equal")
+        try:
+            parse_family_rerank(combo)
+        except ValueError as exc:
+            messages.append(_msg("error", "invalid-family-rerank", combo_path, str(exc)))
+        if method == FAMILY_RERANK:
+            continue
         models = combo.get("models")
         if not isinstance(models, list) or not models:
             messages.append(_msg("error", "invalid-combo-models", combo_path, "Combo models must be a non-empty list."))
             models = []
-        else:
-            for model in models:
-                if not isinstance(model, str) or not model.strip():
-                    messages.append(_msg("error", "invalid-model-key", combo_path, "Combo model keys must be non-empty strings."))
-            if len(models) != len(set(models)):
-                messages.append(_msg("error", "duplicate-combo-model", combo_path, "Combo model keys must be unique."))
-        method = combo.get("method", "equal")
-        if method not in allowed_methods:
+        elif any(not isinstance(model, str) or not model.strip() for model in models):
+            messages.append(_msg("error", "invalid-model-key", combo_path, "Combo model keys must be non-empty strings."))
+            models = []
+        elif len(models) != len(set(models)):
+            messages.append(_msg("error", "duplicate-combo-model", combo_path, "Combo model keys must be unique."))
+        if not isinstance(method, str) or method not in allowed_methods:
             messages.append(_msg("warning", "unknown-ensemble-method", combo_path, f"Unknown ensemble method: {method}"))
         if method == "manual":
             weights = combo.get("manual_weights")

@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from quantpits.ensemble.analytics import FAMILY_RERANK_LOO_METHOD
+from quantpits.utils.ensemble_utils import FamilyRerankSpec
+
 
 @dataclass(frozen=True)
 class FusionLedgerEntry:
@@ -26,6 +29,8 @@ class FusionLedgerEntry:
     source_anchors: Mapping[str, str] = field(default_factory=dict)
     run_id: str | None = None
     plan_fingerprint: str | None = None
+    family_rerank: FamilyRerankSpec | None = None
+    loo_unavailable: Mapping[str, str] | None = None
 
 
 def build_fusion_ledger_record(entry: FusionLedgerEntry) -> dict[str, Any]:
@@ -34,7 +39,7 @@ def build_fusion_ledger_record(entry: FusionLedgerEntry) -> dict[str, Any]:
     oos_last_months = entry.eval_window.get("only_last_months", 0)
     is_oos = oos_last_years > 0 or oos_last_months > 0
 
-    return {
+    record = {
         "run_date": entry.run_date,
         "combo_name": entry.combo_name or "default",
         "models": list(entry.models),
@@ -57,6 +62,11 @@ def build_fusion_ledger_record(entry: FusionLedgerEntry) -> dict[str, Any]:
         "run_id": entry.run_id,
         "plan_fingerprint": entry.plan_fingerprint,
     }
+    if entry.family_rerank:
+        record.update(entry.family_rerank.metadata())
+        record["loo_method"] = FAMILY_RERANK_LOO_METHOD
+        record["loo_unavailable"] = dict(entry.loo_unavailable or {})
+    return record
 
 
 def append_fusion_ledger(workspace_root: str | Path, entry: FusionLedgerEntry) -> Path:

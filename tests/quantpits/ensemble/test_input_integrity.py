@@ -45,6 +45,19 @@ def test_strict_bundle_records_lineage_and_exact_anchor(tmp_path):
     assert bundle.evidence[0].prediction_end == "2026-07-10"
 
 
+def test_strict_bundle_exposes_raw_missing_scores_without_changing_linear_rank(tmp_path):
+    prediction = _pred()
+    prediction.iloc[0, 0] = float("nan")
+    recorder = Recorder("r1", f"file://{tmp_path / 'mlruns/1/r1/artifacts'}", prediction)
+    bundle = load_strict_prediction_bundle(
+        {"experiment_name": "Source", "models": {"m@static": "r1"}},
+        ["m@static"], workspace_root=tmp_path, expected_anchor="2026-07-10",
+        include_raw=True, recorder_getter=lambda *args: recorder,
+    )
+    assert bundle.raw_df.isna().all().all()
+    assert bundle.norm_df.iloc[0, 0] == 0.5
+
+
 def test_strict_bundle_rejects_stale_member(tmp_path):
     root = tmp_path / "Demo_Workspace"
     root.mkdir()

@@ -10,7 +10,13 @@ from typing import Any, Iterable, Sequence
 from quantpits.config_contracts.core import WorkspaceValidationResult
 from quantpits.config_contracts.runtime_bridge import input_refs_from_validation
 from quantpits.runtime import CommandPlan, CommandStep, InputRef, OutputRef, StateRef, generate_run_id
-from quantpits.utils.ensemble_utils import get_default_combo, parse_ensemble_config
+from quantpits.utils.ensemble_utils import (
+    FAMILY_RERANK,
+    FamilyRerankSpec,
+    get_default_combo,
+    parse_ensemble_config,
+    parse_family_rerank,
+)
 from quantpits.utils.model_keys import resolve_model_key
 from quantpits.utils.workspace import WorkspaceContext, fingerprint_file
 
@@ -34,6 +40,7 @@ class ResolvedCombo:
     enabled: bool = True
     source: str = ""
     warnings: tuple[str, ...] = ()
+    family_rerank: FamilyRerankSpec | None = None
 
 
 def _split_models(raw: str | None) -> tuple[str, ...]:
@@ -83,6 +90,33 @@ def _method_for_default_combo(args: argparse.Namespace, combo_cfg: dict) -> str:
     return method
 
 
+def _resolve_combo_members(cfg, *, train_records, default_mode, label):
+    try:
+        family = parse_family_rerank(cfg)
+    except ValueError as exc:
+        raise EnsemblePlanError(f"{label}: {exc}") from exc
+    if family is None:
+        declared, resolved = _resolve_models_strict(
+            cfg.get("models", []), train_records=train_records, default_mode=default_mode, label=label
+        )
+        return declared, resolved, None
+
+    declared, resolved = _resolve_models_strict(
+        family.models, train_records=train_records, default_mode=default_mode, label=label
+    )
+    if len(set(resolved)) != len(resolved):
+        raise EnsemblePlanError(f"{label} groups contain a duplicate resolved model")
+    if "models" in cfg:
+        _, explicit = _resolve_models_strict(
+            cfg["models"], train_records=train_records, default_mode=default_mode, label=label
+        )
+        if set(explicit) != set(resolved) or len(set(explicit)) != len(explicit):
+            raise EnsemblePlanError(f"{label} models must match the resolved group members")
+    canonical = dict(zip(declared, resolved))
+    groups = tuple((name, tuple(canonical[model] for model in members)) for name, members in family.groups)
+    return declared, resolved, FamilyRerankSpec(groups, family.weights)
+
+
 def resolve_ensemble_combos(
     *,
     args: argparse.Namespace,
@@ -94,6 +128,8 @@ def resolve_ensemble_combos(
     cli_training_mode = getattr(args, "training_mode", None)
 
     if getattr(args, "models", None):
+        if getattr(args, "method", "equal") == FAMILY_RERANK:
+            raise EnsemblePlanError("family_rerank requires a configured combo with groups")
         declared, resolved = _resolve_models_strict(
             _split_models(args.models),
             train_records=train_records,
@@ -133,8 +169,8 @@ def resolve_ensemble_combos(
                 f"combo '{combo_name}' is disabled; use --include-disabled-combos for research execution"
             )
         combo_mode = cfg.get("training_mode", cli_training_mode)
-        declared, resolved = _resolve_models_strict(
-            cfg.get("models", []),
+        declared, resolved, family = _resolve_combo_members(
+            cfg,
             train_records=train_records,
             default_mode=combo_mode,
             label=f"combo '{combo_name}'",
@@ -151,6 +187,7 @@ def resolve_ensemble_combos(
                 is_default=bool(cfg.get("default", False)),
                 enabled=enabled,
                 source="combo",
+                family_rerank=family,
             ),
         )
 
@@ -167,8 +204,8 @@ def resolve_ensemble_combos(
             if not enabled and not getattr(args, "include_disabled_combos", False):
                 continue
             combo_mode = cfg.get("training_mode", cli_training_mode)
-            declared, resolved = _resolve_models_strict(
-                cfg.get("models", []),
+            declared, resolved, family = _resolve_combo_members(
+                cfg,
                 train_records=train_records,
                 default_mode=combo_mode,
                 label=f"combo '{name}'",
@@ -183,6 +220,7 @@ def resolve_ensemble_combos(
                     is_default=bool(cfg.get("default", False)),
                     enabled=enabled,
                     source="from-config-all",
+                    family_rerank=family,
                 )
             )
         if not any(combo.models for combo in resolved_combos):
@@ -198,24 +236,29 @@ def resolve_ensemble_combos(
         if not default_cfg:
             raise EnsemblePlanError("ensemble_config.json does not define a default combo")
         combo_mode = default_cfg.get("training_mode", cli_training_mode)
-        declared, resolved = _resolve_models_strict(
-            default_cfg.get("models", []),
+        declared, resolved, family = _resolve_combo_members(
+            default_cfg,
             train_records=train_records,
             default_mode=combo_mode,
             label="default combo",
         )
         if not resolved:
             raise EnsemblePlanError("No valid models were resolved from the default combo")
+        method = _method_for_default_combo(args, default_cfg)
+        manual_weights = getattr(args, "weights", None)
+        if family and (method != FAMILY_RERANK or manual_weights is not None):
+            raise EnsemblePlanError("family_rerank cannot use a CLI method or weights override")
         return (
             ResolvedCombo(
                 name=default_name,
                 declared_models=declared,
                 models=resolved,
-                method=_method_for_default_combo(args, default_cfg),
-                manual_weights=getattr(args, "weights", None),
+                method=method,
+                manual_weights=manual_weights,
                 is_default=True,
                 enabled=True,
                 source="from-config",
+                family_rerank=family,
             ),
         )
 
@@ -378,6 +421,7 @@ def _combo_metadata(combos: Sequence[ResolvedCombo]) -> list[dict[str, Any]]:
             "is_default": combo.is_default,
             "enabled": combo.enabled,
             "source": combo.source,
+            **(combo.family_rerank.metadata() if combo.family_rerank else {}),
         }
         for combo in combos
     ]

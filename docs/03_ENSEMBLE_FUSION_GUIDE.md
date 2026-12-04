@@ -257,11 +257,38 @@ python quantpits/scripts/ensemble_fusion.py \
 ### `dynamic` — 动态权重
 使用 60 天滚动窗口评估各模型 TopK 持仓的 Sharpe，动态分配权重。
 
+### `family_rerank` — 家族二次截面重排
+
+在 `config/ensemble_config.json` 的 `combos` 中声明分组。以下是一个可单独使用的配置示例。
+
+```json
+{
+  "combos": {
+    "FamilyRank": {
+      "method": "family_rerank",
+      "default": true,
+      "groups": {
+        "sequence": ["gru_Alpha360@static", "lstm_Alpha360@static"],
+        "trees": ["lightgbm_Alpha158@static"]
+      }
+    }
+  }
+}
+```
+
+- 至少两个非空组。每个规范模型键只能出现一次。省略 `models` 时按分组顺序展开，显式声明时须匹配同一成员集合。如需订单报告中的逐模型意见，同时显式列出规范模型键。
+- `group_weights` 省略时各组等权。显式权重须覆盖全部组、有限非负且总和为正，执行时归一化。需要 `--norm-method rank`。
+- 每个交易日先计算成员的非空百分位秩，再取组内有效成员均值并重排。并列取平均秩，单标的百分位为 `1.0`。缺失组在二次 Rank 后按 `0.5` 计入，至少一个正权重组有分的标的才输出。锚点缺少有效融合分数时终止保存。
+- 计划、manifest、配置快照和回测 ledger 记录分组、组顺序和归一化权重。`family_rerank_loo_corr` 记录移除成员后重新融合的分数相关性，无法计算的成员在 `unavailable` 中给出原因。
+- `run_cycle` 继续在项目中显式声明静态模型和组合名。周期启动时固定家族配置摘要，恢复未完成的融合步骤时核对摘要。已完成的步骤按原有信号证据核验。
+
+用 `--combo FamilyRank` 选中该组合。`--from-config-all` 会同时选择所有启用的组合。纯 Python 算子为 `quantpits.ensemble.transforms.family_rerank`，输入是以 `datetime` 和 `instrument` 为索引、模型名为列的原始分数表。
+
 ## 处理流程
 
 ```
 Stage 0: 初始化 Qlib + 加载配置
-Stage 1: 加载选定模型预测 + 截面归一化（默认 `rank`，所有 combo 共享）
+Stage 1: 加载选定模型预测，线性组合共享现有归一化结果，家族组合保留原始分数
 --- 以下逐 combo 执行 ---
 Stage 2: 相关性分析（仅该 combo 模型）
 Stage 3: 权重计算

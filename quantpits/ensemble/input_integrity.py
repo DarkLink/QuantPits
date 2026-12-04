@@ -72,6 +72,7 @@ class StrictPredictionBundle:
     norm_df: pd.DataFrame
     model_metrics: Mapping[str, float]
     evidence: tuple[LoadedModelEvidence, ...]
+    raw_df: pd.DataFrame | None = None
 
     @property
     def loaded_models(self) -> tuple[str, ...]:
@@ -113,6 +114,7 @@ def load_strict_prediction_bundle(
     workspace_root: str | Path,
     expected_anchor: str,
     norm_method: str = "rank",
+    include_raw: bool = False,
     recorder_getter=None,
 ) -> StrictPredictionBundle:
     """Load exactly the requested recorders or raise one aggregate integrity error."""
@@ -249,7 +251,7 @@ def load_strict_prediction_bundle(
         norm_df = norm_df.fillna(0.5)
     if tuple(norm_df.columns) != tuple(selected_models):
         raise ComboMembershipMismatchError("Loaded prediction columns differ from required models", evidence)
-    return StrictPredictionBundle(norm_df, metrics, tuple(evidence))
+    return StrictPredictionBundle(norm_df, metrics, tuple(evidence), raw_df=merged if include_raw else None)
 
 
 def assert_exact_members(required: Sequence[str], actual: Sequence[str], *, layer: str) -> None:

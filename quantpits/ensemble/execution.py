@@ -41,6 +41,7 @@ class LoadedPredictionBundle:
     model_metrics: dict
     loaded_models: tuple[str, ...]
     evidence: tuple[Any, ...] = ()
+    raw_df: Any = None
 
 
 def required_models_from_combos(combos: Sequence[Any]) -> tuple[str, ...]:
@@ -77,6 +78,7 @@ def combo_manifest_records(combo_results: Sequence[Mapping[str, Any]]) -> list[d
             "pred_file": item.get("pred_file"),
             "recorder_id": item.get("recorder_id"),
             "output_evidence": item.get("output_evidence", {}),
+            **{key: item[key] for key in ("groups", "group_order", "group_weights") if key in item},
         }
         for item in combo_results
     ]
