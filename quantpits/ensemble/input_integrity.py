@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+import numpy as np
 import pandas as pd
 
 from quantpits.runtime.mlflow_integrity import resolve_mlflow_resource_uri
@@ -58,6 +59,7 @@ class LoadedModelEvidence:
     source_recorder_id: str | None = None
     source_experiment_name: str | None = None
     identity_status: str | None = None
+    anchor_finite_scores: int | None = None
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -115,9 +117,17 @@ def load_strict_prediction_bundle(
     expected_anchor: str,
     norm_method: str = "rank",
     include_raw: bool = False,
+    require_anchor_scores_for: Sequence[str] = (),
     recorder_getter=None,
 ) -> StrictPredictionBundle:
-    """Load exactly the requested recorders or raise one aggregate integrity error."""
+    """Load exact recorders, checking finite anchor scores for the requested subset."""
+
+    anchor_score_models = set(require_anchor_scores_for)
+    unknown_models = anchor_score_models.difference(selected_models)
+    if unknown_models:
+        raise ComboMembershipMismatchError(
+            f"Anchor score requirements include unselected models: {sorted(unknown_models)}"
+        )
 
     if recorder_getter is None:
         from qlib.workflow import R
@@ -211,6 +221,14 @@ def load_strict_prediction_bundle(
                 raise ValueError("declared prediction rows differ from persisted pred.pkl")
             if entry and entry.dataset_test_end and end.strftime("%Y-%m-%d") != entry.dataset_test_end:
                 raise ValueError("dataset test end differs from persisted pred.pkl")
+            if model_key in anchor_score_models:
+                anchor_scores = pred.loc[dates.normalize() == expected, model_key]
+                values = anchor_scores.to_numpy(dtype=float, na_value=np.nan)
+                finite_count = int(np.count_nonzero(np.isfinite(values)))
+                base["anchor_finite_scores"] = finite_count
+                if finite_count == 0:
+                    evidence.append(LoadedModelEvidence(**base, status="missing_anchor_scores"))
+                    continue
             raw_metrics = recorder.list_metrics()
             metrics[model_key] = next(
                 (float(value) for key, value in raw_metrics.items() if "ICIR" in key), 0.0

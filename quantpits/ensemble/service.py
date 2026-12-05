@@ -331,7 +331,9 @@ class EnsembleFusionService:
             )
             require_mlflow_integrity(report)
         strict_bundle: StrictPredictionBundle | None = None
-        include_raw = any(combo.family_rerank for combo in execution.prepared.combos)
+        family_models = required_models_from_combos([
+            combo for combo in execution.prepared.combos if combo.family_rerank is not None
+        ])
         raw_df = None
         if self.hooks.load_prediction_bundle is not None:
             strict_bundle = self.hooks.load_prediction_bundle(
@@ -340,12 +342,15 @@ class EnsembleFusionService:
                 workspace_root=execution.prepared.ctx.root,
                 expected_anchor=execution.anchor_date,
                 norm_method=execution.options.norm_method,
-                **({"include_raw": True} if include_raw else {}),
+                **(
+                    {"include_raw": True, "require_anchor_scores_for": family_models}
+                    if family_models else {}
+                ),
             )
             norm_df = strict_bundle.norm_df
             model_metrics = dict(strict_bundle.model_metrics)
             loaded_models = strict_bundle.loaded_models
-            raw_df = strict_bundle.raw_df if include_raw else None
+            raw_df = strict_bundle.raw_df if family_models else None
         else:
             norm_df, model_metrics, loaded_models = self.hooks.load_selected_predictions(
                 execution.train_records,
@@ -357,7 +362,7 @@ class EnsembleFusionService:
         norm_df = self.hooks.filter_norm_df_by_args(norm_df, execution.args)
         if norm_df.empty:
             raise EmptyPredictionWindowError("过滤后没有预测数据，请检查日期参数。")
-        if include_raw:
+        if family_models:
             if raw_df is None:
                 raise EnsembleExecutionError("family_rerank requires strictly loaded raw predictions")
             assert_exact_members(all_needed_models, tuple(raw_df.columns), layer="raw prediction columns")

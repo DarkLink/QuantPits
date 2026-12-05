@@ -17,7 +17,9 @@ from quantpits.ensemble import (
     prepared_plan_json,
     render_prepared_plan,
 )
+from quantpits.ensemble.input_integrity import PredictionLoadIntegrityError, load_strict_prediction_bundle
 from quantpits.utils.workspace import WorkspaceContext
+from tests.quantpits.ensemble.test_input_integrity import Recorder, _pred
 
 
 def _run_config():
@@ -122,6 +124,65 @@ def test_service_execute_success_writes_manifest_and_operator_log(tmp_path):
     assert log_entry["run_id"] == "service-run"
     assert log_entry["manifest_path"] == summary.manifest_path
     assert log_entry["plan_fingerprint"]
+
+
+def test_missing_family_anchor_scores_stop_mixed_batch_before_any_combo(tmp_path):
+    ctx = _workspace(tmp_path)
+    base = _run_config()
+    anchor = base.train_records["anchor_date"]
+    predictions = {
+        "rid1": pd.concat([_pred("2026-07-08"), _pred(anchor).assign(score=float("nan"))]),
+        "rid2": _pred(anchor).assign(score=0.0),
+        "rid_legacy": _pred(anchor).assign(score=float("nan")),
+    }
+    recorders = {
+        rid: Recorder(rid, (ctx.root / "mlruns" / "1" / rid / "artifacts").as_uri(), pred)
+        for rid, pred in predictions.items()
+    }
+    prepared = prepare_ensemble_run(
+        ctx=ctx,
+        options=EnsembleRunOptions(from_config_all=True, run_id="mixed-run"),
+        cli_args=("--from-config-all", "--run-id", "mixed-run"),
+        run_config=replace(
+            base,
+            train_records={
+                **base.train_records,
+                "models": {"legacy@static": "rid_legacy", "m1@static": "rid1", "m2@static": "rid2"},
+            },
+            ensemble_config={"combos": {
+                "flat": {"models": ["legacy", "m1"], "method": "equal", "default": True},
+                "family": {"method": "family_rerank", "groups": {"first": ["m1"], "second": ["m2"]}},
+            }},
+        ),
+        validate=False,
+    )
+    assert [combo.name for combo in prepared.combos] == ["flat", "family"]
+    combo_calls = []
+    hooks = EnsembleExecutionHooks(
+        init_qlib=lambda: None,
+        load_selected_predictions=lambda *a, **kw: pytest.fail("expected strict loading"),
+        filter_norm_df_by_args=lambda frame, args: frame,
+        run_single_combo=lambda **kwargs: combo_calls.append(kwargs["combo_name"]),
+        compare_combos=lambda *a, **kw: None,
+        load_prediction_bundle=lambda records, models, **kwargs: load_strict_prediction_bundle(
+            records, models, recorder_getter=lambda rid, experiment: recorders[rid], **kwargs,
+        ),
+    )
+
+    with pytest.raises(PredictionLoadIntegrityError, match="m1@static:missing_anchor_scores"):
+        EnsembleFusionService(hooks).execute(prepared)
+
+    assert combo_calls == []
+    path = ctx.output_path("manifests", "ensemble_fusion", "mixed-run.json")
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    assert manifest["status"] == "failed"
+    assert manifest["records"]["n_combos"] == 0
+    inputs = manifest["records"]["input_models"]
+    assert [(item["resolved_key"], item["status"], item.get("anchor_finite_scores")) for item in inputs] == [
+        ("legacy@static", "ready", None),
+        ("m1@static", "missing_anchor_scores", 0),
+        ("m2@static", "ready", 1),
+    ]
 
 
 def test_service_execute_passes_workspace_absolute_paths_to_hooks(tmp_path):

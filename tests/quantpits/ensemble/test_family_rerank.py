@@ -162,14 +162,19 @@ def test_family_loo_reports_constant_scores_without_nan():
     assert unavailable == dict.fromkeys(spec.models, "undefined_correlation")
 
 
-def test_anchor_without_scores_fails_before_persistence():
+@pytest.mark.parametrize(
+    "missing_models, message",
+    [("xyz", "has no score at anchor"), ("x", "missing member scores at anchor .*: x")],
+)
+def test_anchor_without_scores_fails_before_persistence(missing_models, message):
     frame = _scores()
     family = parse_family_rerank(_config())
+    raw = frame.assign(**dict.fromkeys(missing_models, float("nan")))
     request = _request(method=FAMILY_RERANK, selected_models=family.models, loaded_models=family.models,
-                       norm_df=frame.fillna(0.5), family_rerank=family, raw_df=frame * float("nan"),
+                       norm_df=raw.fillna(0.5), family_rerank=family, raw_df=raw,
                        anchor_date=ANCHOR)
     calls = []
-    with pytest.raises(EnsembleExecutionError, match="has no score at anchor"):
+    with pytest.raises(EnsembleExecutionError, match=message):
         run_single_combo_pipeline(request, hooks=_hooks(calls))
     assert calls == []
 

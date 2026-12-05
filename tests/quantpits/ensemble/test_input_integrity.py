@@ -58,6 +58,26 @@ def test_strict_bundle_exposes_raw_missing_scores_without_changing_linear_rank(t
     assert bundle.norm_df.iloc[0, 0] == 0.5
 
 
+@pytest.mark.parametrize("anchor_score", [float("nan"), float("inf")], ids=["null", "infinite"])
+def test_required_member_with_history_needs_a_finite_anchor_score(tmp_path, anchor_score):
+    prediction = pd.concat([_pred("2026-07-09"), _pred().assign(score=anchor_score)])
+    recorder = Recorder("r1", f"file://{tmp_path / 'mlruns/1/r1/artifacts'}", prediction)
+
+    with pytest.raises(PredictionLoadIntegrityError, match="m@static:missing_anchor_scores") as caught:
+        load_strict_prediction_bundle(
+            {"experiment_name": "Source", "models": {"m@static": "r1"}},
+            ["m@static"], workspace_root=tmp_path, expected_anchor="2026-07-10",
+            require_anchor_scores_for=["m@static"], recorder_getter=lambda *args: recorder,
+        )
+
+    evidence, = caught.value.evidence
+    assert evidence.recorder_id == "r1"
+    assert evidence.prediction_start == "2026-07-09"
+    assert evidence.prediction_end == "2026-07-10"
+    assert evidence.prediction_rows == 2
+    assert evidence.anchor_finite_scores == 0
+
+
 def test_strict_bundle_rejects_stale_member(tmp_path):
     root = tmp_path / "Demo_Workspace"
     root.mkdir()

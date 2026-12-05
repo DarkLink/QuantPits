@@ -426,8 +426,15 @@ def run_single_combo_pipeline(
             final_score = combine_family_ranks(member_ranks, family)
         except (ValueError, TypeError, KeyError) as exc:
             raise EnsembleExecutionError(f"invalid family_rerank predictions: {exc}") from exc
-        if pd.Timestamp(request.anchor_date) not in final_score.index.get_level_values("datetime"):
+        anchor = pd.Timestamp(request.anchor_date)
+        if anchor not in final_score.index.get_level_values("datetime"):
             raise EnsembleExecutionError(f"family_rerank has no score at anchor {request.anchor_date}")
+        empty_members = member_ranks.xs(anchor, level="datetime").isna().all()
+        if empty_members.any():
+            names = ", ".join(empty_members.index[empty_members])
+            raise EnsembleExecutionError(
+                f"family_rerank missing member scores at anchor {request.anchor_date}: {names}"
+            )
         combo_norm_df = member_ranks.loc[final_score.index]
         final_weights, static_weights, is_dynamic = None, None, False
     else:
