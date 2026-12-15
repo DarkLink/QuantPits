@@ -1,5 +1,7 @@
 from dataclasses import replace
 import json
+from pathlib import Path
+import shutil
 import signal
 import sys
 import subprocess
@@ -14,6 +16,54 @@ from quantpits.training.command import TrainingRunOptions, prepare_training_run
 from quantpits.training.resolved import resolve_training_run
 from tests.quantpits.operations.scenario import scenario, write_json
 from quantpits.utils.workspace import WorkspaceContext, fingerprint_file
+
+
+@pytest.mark.parametrize("difference", ["prediction", "lineage", "provider"])
+def test_cycle_resume_rejects_paper_plan_for_a_different_source(tmp_path, difference):
+    from quantpits.operations.config import cycle_request
+    from quantpits.operations.cycle import execute
+    from tests.quantpits.operations.cycle_worker import DeterministicRunner
+    from tests.quantpits.semantic.test_project_cycle import read, rows
+
+    project = load_project(scenario(tmp_path))
+    request = cycle_request(project, cycle="source-check", anchor="2024-05-17", value_through="2024-05-17",
+                            trade_date="2024-05-21", since="2024-05-10")
+
+    class OtherSourceRunner(DeterministicRunner):
+        def run(self, ctx, module, arguments, log):
+            if module == "quantpits.scripts.paper_trade" and log.stem == "paper_a-new":
+                arguments = list(arguments)
+                if difference == "prediction":
+                    index = arguments.index("--prediction") + 1
+                    copy = ctx.root / "other_signal.csv"
+                    copy.write_bytes(Path(arguments[index]).read_bytes())
+                    arguments[index] = str(copy)
+                elif difference == "lineage":
+                    while "--lineage-file" in arguments:
+                        index = arguments.index("--lineage-file")
+                        del arguments[index:index + 2]
+                else:
+                    copy = shutil.copytree(ctx.qlib_data_dir, tmp_path / "other_provider")
+                    arguments[arguments.index("--qlib-data-dir") + 1] = str(copy)
+            return super().run(ctx, module, arguments, log)
+
+    def interrupt_after_plan(point, step):
+        if point == "after_native" and step["id"] == "paper_a-new":
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        execute(project, request=request, runner=OtherSourceRunner(), fault=interrupt_after_plan)
+    journal = tmp_path / "paper_a/data/paper/account.json"
+    before = journal.read_bytes()
+    ensemble = read(project.signal_dir(request["cycle"], "shared") / "ensemble.json")
+    source = read(journal)["plans"][request["cycle"]]["source"]
+    assert source["sha256"] == ensemble["predictions"][ensemble["default_combo"]]["sha256"]
+
+    result = rows(execute(project, cycle=request["cycle"], runner=DeterministicRunner()))
+    assert result["paper_a-new"]["status"] == "failed"
+    assert "existing paper plan" in result["paper_a-new"]["reason"]
+    assert result["paper_b-new"]["status"] == "done"
+    assert journal.read_bytes() == before
 
 
 @pytest.mark.parametrize("allowed", [False, True])

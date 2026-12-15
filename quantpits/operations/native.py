@@ -122,6 +122,10 @@ class NativeSteps:
     def signal_dir(self, step):
         return self.project.signal_dir(self.request["cycle"], step["signal"])
 
+    def _paper_lineage_paths(self, step):
+        directory = self.signal_dir(step)
+        return [str(directory / name) for name in ("ensemble.json", "predictions.json")]
+
     def paper(self, step):
         return PaperWorkflow(self.ctx(step))
 
@@ -160,8 +164,18 @@ class NativeSteps:
                 if result["anchor"] != self.request["anchor"] or result["trade_date"] != self.request["trade_date"]:
                     raise CycleError("existing native paper plan has different dates")
                 snapshot = self._signal_snapshot(step)
-                if result["source"]["sha256"] != snapshot["predictions"][snapshot["default_combo"]]["sha256"]:
+                prediction = snapshot["predictions"][snapshot["default_combo"]]
+                source = result["source"]
+                if source["sha256"] != prediction["sha256"]:
                     raise CycleError("existing paper plan uses a different signal")
+                if not completed:
+                    producer = self.project.members[self.project.signals[step["signal"]]["producer"]].ctx
+                    _, expected = load_signal(producer, {"prediction": prediction["path"],
+                        "lineage_files": self._paper_lineage_paths(step)}, self.request["anchor"])
+                    if any(source.get(key) != expected[key] for key in ("kind", "workspace", "path", "sha256", "lineage")):
+                        raise CycleError("existing paper plan differs from the fixed signal source or lineage")
+                    if source.get("provider_root") != str(ctx.qlib_data_dir):
+                        raise CycleError("existing paper plan uses a different market provider")
             if kind in ("settle", "paper_plan"):
                 rule = self.rules_path(step, freeze=False)
                 if rule and read_json(rule) != result["rules" if kind == "settle" else "market_rules"]:
@@ -462,9 +476,9 @@ class NativeSteps:
                 snapshot = self._signal_snapshot(step)
                 arguments += ["plan", "--cycle", step["native_cycle"], "--anchor", request["anchor"], "--trade-date", request["trade_date"],
                               "--prediction", snapshot["predictions"][snapshot["default_combo"]]["path"],
-                              "--signal-workspace", snapshot["workspace"], "--signal-mlflow-uri", snapshot["mlflow_uri"],
-                              "--lineage-file", str(self.signal_dir(step) / "ensemble.json"),
-                              "--lineage-file", str(self.signal_dir(step) / "predictions.json")]
+                              "--signal-workspace", snapshot["workspace"], "--signal-mlflow-uri", snapshot["mlflow_uri"]]
+                for path in self._paper_lineage_paths(step):
+                    arguments += ["--lineage-file", path]
             rule = self.rules_path(step)
             if rule and kind != "value":
                 arguments += ["--rules", str(rule)]

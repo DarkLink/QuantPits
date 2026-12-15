@@ -200,6 +200,8 @@ def test_native_commit_to_project_progress_gap_is_adopted(tmp_path, step):
                 assert after[name][path] == digest
     for name in ("live", "paper_b"):
         assert len(list((tmp_path / name / "output/manifests/static_train").glob("*.json"))) == 1
+    if step == "paper_a-new":
+        assert after["paper_a"]["data/paper/account.json"] == before["paper_a"]["data/paper/account.json"]
 
 
 def test_native_training_interruption_resumes_original_run(tmp_path):
