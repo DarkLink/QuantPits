@@ -130,6 +130,8 @@ python -m quantpits.scripts.prepare_orders --workspace /path/to/actual_workspace
 
 单命令也支持 `static_train --anchor YYYY-MM-DD`，以及 `order_gen --anchor YYYY-MM-DD --trade-date YYYY-MM-DD --ensemble-record-file <fixed.json>`。显式融合文件保留原 `combos/default_combo` 格式，可附带 `predictions.<combo>.path/sha256` 供跨 workspace 只读消费；请求组合缺失直接报错。未指定新参数时沿用旧日期与来源默认行为，`--record-file` 继续负责单模型记录。
 
+信号 producer 使用 `data_slice_mode: fixed` 时，`model_config.json` 的 `test_end_time` 必须等于周期的预测锚点。结束日缺失或不匹配时，`run_cycle plan` 会将该预测步骤标为等待并给出字段。其他独立步骤照常预检。
+
 预测必须确认原生 manifest、完整成员及发布 receipt；从该事务保留的原始 postimage 提取本期记录，避免复制后来变化的 latest。融合按本次 manifest 中的明确 recorder 读取，导出 anchor 信号与固定映射。制品位于 producer 的 `output/cycles/<project-key>/<cycle>/<signal>/`，包括 `fit_records.json`、`predictions.json`、`ensemble.json`、`signal.csv` 和 receipt 引用。账户引用这些制品，不覆写 `config/ensemble_records.json` 切换下游来源。原生融合命令仍正常发布自身默认映射。
 
 券商资料不足只阻断该实盘账户的新订单；paper 继续独立结算、估值和生成新计划。成功步骤核实原生结果后采用，未完成的训练继续原 run/state，实盘继续原事务，paper 采用原 journal。Ctrl+C/终止信号向子进程传播并等待退出；项目保留中断状态。仅报告失败时，resume 只重做派生汇总。源码或账户现金变化不要求重跑已完成预测；未完成的原生 run 仍按其原恢复合同校验。

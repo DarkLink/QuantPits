@@ -250,6 +250,18 @@ def prepare_training_run(
     model_config_path = ctx.config_path("model_config.json")
     model_config = _read_json(model_config_path)
     date_policy = _requested_date_policy(model_config, options.anchor)
+    if (
+        options.family == "static"
+        and options.action == "predict_only"
+        and options.anchor is not None
+        and model_config.get("data_slice_mode") == "fixed"
+    ):
+        end = model_config.get("test_end_time")
+        if end != options.anchor:
+            raise TrainingDatePolicyError(
+                f"model_config.test_end_time must match --anchor {options.anchor} "
+                f"for static predict-only with fixed dates (got {end!r})"
+            )
     registry = _registry(ctx)
     selected = _selected_models(options, registry)
     suffix = "cpcv" if options.family == "cpcv" else "static"

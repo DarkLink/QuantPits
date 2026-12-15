@@ -8,7 +8,7 @@ import pytest
 from quantpits.training.command import (
     TrainingRunOptions, prepare_training_run, render_prepared_plan,
 )
-from quantpits.training.errors import TrainingPlanError
+from quantpits.training.errors import TrainingDatePolicyError, TrainingPlanError
 from quantpits.training.state import TrainingRunState, TrainingStateRepository
 from quantpits.utils.workspace import WorkspaceContext
 
@@ -49,6 +49,29 @@ def test_predict_plan_rejects_explicit_v2_downgrade(tmp_path):
     options = TrainingRunOptions(family="static", action="predict_only", all_enabled=True)
     with pytest.raises(TrainingPlanError, match="declared schema"):
         prepare_training_run(ctx=WorkspaceContext.from_root(root), options=options)
+
+
+@pytest.mark.parametrize("test_end", [None, "2026-07-03", "2026-07-17", "2026-07-10"])
+def test_static_fixed_prediction_plan_checks_explicit_anchor(tmp_path, test_end):
+    root = workspace(tmp_path)
+    model_config = {"data_slice_mode": "fixed"}
+    if test_end is not None:
+        model_config["test_end_time"] = test_end
+    (root / "config/model_config.json").write_text(json.dumps(model_config))
+    (root / "latest_train_records.json").write_text(json.dumps({
+        "models": {"demo@static": "source-recorder"},
+        "experiment_name": "source-experiment",
+    }))
+    ctx = WorkspaceContext.from_root(root)
+    options = TrainingRunOptions(family="static", action="predict_only", models=("demo",),
+                                 anchor="2026-07-10", json_plan=True)
+    if test_end == options.anchor:
+        prepared = prepare_training_run(ctx=ctx, options=options)
+        assert prepared.date_policy.configured_anchor == options.anchor
+        assert [item.key for item in prepared.targets] == ["demo@static"]
+    else:
+        with pytest.raises(TrainingDatePolicyError, match=r"model_config\.test_end_time.*2026-07-10"):
+            prepare_training_run(ctx=ctx, options=options)
 
 
 @pytest.mark.parametrize("family", ["static", "cpcv"])

@@ -185,6 +185,10 @@ Qlib/MLflow, invoke the safeguard, change cwd,
 or write files. Calendar-dependent anchors are reported as `deferred_to_qlib_calendar` rather than
 guessed. Legacy `--dry-run` routes to the same lightweight plan.
 
+With `data_slice_mode: fixed`, `static_train --predict-only --anchor` requires
+`test_end_time` in `model_config.json` to match the prediction anchor. The fit
+window comes from the config. Planning reports a missing or mismatched end date.
+
 Real execution writes `output/manifests/{static_train|cv_train}/<run_id>.json` by default and links
 `data/operator_log.jsonl`. Use `--run-id` for an explicit identity or `--no-manifest` to disable only
 the manifest. Both commands support `--workspace PATH`.

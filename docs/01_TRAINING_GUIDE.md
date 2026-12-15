@@ -164,6 +164,9 @@ baseline、可选 resume state 和必要的 source record；不会初始化 Qlib
 改变 cwd 或写文件。依赖交易日历的
 锚点会显示为 `deferred_to_qlib_calendar`，不会伪造日期。旧 `--dry-run` 兼容为相同轻量计划。
 
+在 `data_slice_mode: fixed` 下用 `static_train --predict-only --anchor` 时，`model_config.json` 的
+`test_end_time` 要与本期预测锚点一致。固定拟合窗沿用配置。结束日缺失或不匹配时，计划阶段直接报告配置问题。
+
 真实执行默认写 `output/manifests/{static_train|cv_train}/<run_id>.json` 并关联
 `data/operator_log.jsonl`。`--run-id` 可固定身份，`--no-manifest` 只关闭 manifest。
 两个命令均支持 `--workspace PATH`。

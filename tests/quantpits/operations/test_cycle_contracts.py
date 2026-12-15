@@ -120,6 +120,30 @@ def test_training_anchor_overrides_fixed_model_date_without_mutation(tmp_path, m
         calculate_dates(ctx=ctx, anchor="2024-05-18")
 
 
+def test_cycle_plan_waits_for_a_matching_fixed_prediction_end(tmp_path):
+    from quantpits.operations.config import cycle_request
+    from quantpits.operations.cycle import preview
+    from tests.quantpits.semantic.test_project_cycle import files, rows
+
+    project = load_project(scenario(tmp_path))
+    ctx = project.members["live"].ctx
+    model_config = ctx.config_path("model_config.json")
+    config = json.loads(model_config.read_text())
+    write_json(model_config, dict(config, data_slice_mode="fixed", test_end_time="2024-05-10"))
+    request = cycle_request(project, cycle="fixed", anchor="2024-05-17", value_through="2024-05-17",
+                            trade_date="2024-05-21", since="2024-05-10")
+
+    before = files(tmp_path)
+    planned = rows(preview(project, request))
+    assert planned["shared-predict"]["status"] == "waiting"
+    assert "model_config.test_end_time" in planned["shared-predict"]["reason"]
+    assert planned["live-post"]["status"] == "ready"
+    assert files(tmp_path) == before
+
+    write_json(model_config, dict(config, data_slice_mode="fixed", test_end_time="2024-05-17"))
+    assert rows(preview(project, request))["shared-predict"]["status"] == "ready"
+
+
 def test_explicit_ensemble_selection_never_falls_back_and_checks_bytes(tmp_path):
     project = load_project(scenario(tmp_path))
     ctx = project.members["live"].ctx

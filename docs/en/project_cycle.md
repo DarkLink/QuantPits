@@ -104,6 +104,10 @@ See the [order guide](06_ORDER_GEN_GUIDE.md#save-complete-candidates-and-prepare
 
 Standalone commands also support `static_train --anchor YYYY-MM-DD` and `order_gen --anchor YYYY-MM-DD --trade-date YYYY-MM-DD --ensemble-record-file <fixed.json>`. The explicit ensemble file retains `combos/default_combo` and may provide `predictions.<combo>.path/sha256` for cross-workspace reads. A missing selected combo fails explicitly. Omitting the new options preserves legacy defaults; `--record-file` continues to select model records.
 
+If the signal producer uses `data_slice_mode: fixed`, `test_end_time` in `model_config.json`
+must match the cycle's prediction anchor. For a missing or mismatched date, `run_cycle plan`
+shows that prediction step as waiting and identifies the field. Preflight continues for independent steps.
+
 Prediction snapshots require successful native manifests, all requested members, and native publication receipts. Records come from the original retained transaction postimage, even when latest has changed. Fusion exports the exact manifest recorder at anchor. Producers store fixed fit/prediction records, an ensemble mapping, anchor CSV and evidence under `output/cycles/<project-key>/<cycle>/<signal>/`. Consumers read these files; the coordinator never temporarily replaces `config/ensemble_records.json` to select a source. Native fusion retains its normal publication behavior.
 
 Missing broker evidence blocks only the actual account's new orders. Independent paper accounts continue. Recovery adopts verified completed native results, resumes unfinished training under the original run/state, recovers native actual transactions and uses existing paper journals. Interrupts reach children and the parent waits for their exit. Report-only failures regenerate derived reports. Completed prediction reuse does not depend on current account cash or source-code hashes; unfinished native runs retain their exact recovery contracts.
