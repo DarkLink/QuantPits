@@ -35,7 +35,9 @@ include = ["quantpits*"]
 test = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
-    "pytest-mock>=3.10.0"
+    "pytest-mock>=3.10.0",
+    # LLM tests mock OpenAI and use the real httpx.Timeout.
+    "httpx>=0.23,<1"
 ]
 
 [tool.pytest.ini_options]
